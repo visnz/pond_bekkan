@@ -1,6 +1,7 @@
 """隔离 Blender 场景保护与 setup 报告回归，勿在用户工程中运行。"""
 import importlib
 import json
+import math
 from pathlib import Path
 import sys
 import bpy
@@ -16,6 +17,15 @@ def assert_settings(scene, engine):
     for owner, field, target in setup.render_settings_plan(scene):
         assert setup._same_value(getattr(owner, field), target, field), field
     assert bpy.data.colorspace.working_space == 'ACEScg'
+    assert_denoising(scene)
+
+
+def assert_denoising(scene):
+    cycles = scene.cycles
+    assert cycles.device == 'GPU'
+    assert cycles.use_denoising and cycles.use_preview_denoising
+    assert cycles.denoiser == cycles.preview_denoiser == 'OPTIX'
+    assert cycles.denoising_use_gpu and cycles.preview_denoising_use_gpu
 
 
 def assert_bootstrap(scene):
@@ -32,7 +42,28 @@ def assert_bootstrap(scene):
     human = next(o for o in scene.objects if o.type == 'ARMATURE')
     assert len(human.data.bones) == 159 and tuple(human.location) == (0, 0, 0)
     assert any(b.rigify_type for b in human.pose.bones)
-    assert setup._has_sky(scene.world)
+    assert_sky_setup(scene.world)
+
+
+def assert_sky_setup(world, connected=True):
+    tree = world.node_tree
+    sky = next(n for n in tree.nodes if n.type == 'TEX_SKY')
+    assert sky.sky_type == 'MULTIPLE_SCATTERING' and sky.sun_disc
+    for field, value in (('sun_size', math.radians(77.9)), ('sun_intensity', 1),
+                         ('sun_elevation', math.radians(0.7)), ('sun_rotation', math.radians(60)),
+                         ('altitude', 100), ('air_density', 3), ('aerosol_density', 1), ('ozone_density', 1)):
+        assert math.isclose(getattr(sky, field), value, rel_tol=1e-6), field
+    mix = next(n for n in tree.nodes if n.type == 'MIX_SHADER'
+               and n.inputs[0].is_linked and n.inputs[0].links[0].from_node.type == 'LIGHT_PATH')
+    assert mix.inputs[0].links[0].from_socket.name == 'Is Camera Ray'
+    for socket, strength, frame in ((mix.inputs[1], 3, 'pow'), (mix.inputs[2], 0.1, 'vib')):
+        bg = socket.links[0].from_node
+        assert bg.type == 'BACKGROUND'
+        assert math.isclose(bg.inputs['Strength'].default_value, strength, rel_tol=1e-6)
+        assert bg.inputs['Color'].links[0].from_node == sky
+        assert bg.parent.type == 'FRAME' and bg.parent.label == frame
+    outputs = [link.to_node for link in mix.outputs[0].links if link.to_node.type == 'OUTPUT_WORLD']
+    assert bool(outputs) == connected
 
 
 def world_signature(world):
@@ -95,7 +126,7 @@ def test_repeat_and_exact_report(scene):
     sun.data.energy = 3.75
     camera.data.dof.aperture_fstop = 9
     report = setup.setup_workspace(bpy.context)
-    assert not report['changed'] and len(report['unchanged']) == 29
+    assert not report['changed'] and len(report['unchanged']) == 32
     assert all(a['status'] == 'PRESERVED' for a in report['scene_actions'])
     assert (set(scene.objects), scene.camera, scene.world) == (objects, camera, world)
     assert sun.data.energy == 3.75 and camera.data.dof.aperture_fstop == 9
@@ -124,6 +155,14 @@ def test_empty_and_preserve_existing():
     report = setup.setup_workspace(bpy.context)
     assert report['mode'] == '空场景'
     assert_bootstrap(scene)
+    # 重复执行仍保留用户调整过的双背景强度与整个图结构。
+    signature = world_signature(scene.world)
+    camera_bg = next(n for n in scene.world.node_tree.nodes
+                     if n.type == 'BACKGROUND' and n.parent.label == 'vib')
+    camera_bg.inputs['Strength'].default_value = 0.25
+    setup.setup_workspace(bpy.context)
+    assert world_signature(scene.world) == signature
+    assert math.isclose(camera_bg.inputs['Strength'].default_value, 0.25)
     scene = new_scene('Existing complete')
     model = mesh_object(scene)
     camera = bpy.data.objects.new('Artist camera', bpy.data.cameras.new('Artist camera'))
@@ -178,6 +217,7 @@ def test_missing_assets_and_world_preservation():
     copied_background = scene.world.node_tree.nodes[background.name]
     assert copied_background.inputs['Color'].links[0].from_node.type == 'RGB'
     assert setup._has_sky(scene.world)
+    assert_sky_setup(scene.world, connected=False)
     assert any('未自动覆盖' in a['detail'] for a in report['scene_actions'])
     objects = set(scene.objects)
     assert not setup.setup_workspace(bpy.context)['changed']
@@ -202,11 +242,22 @@ def test_rollback():
     model = mesh_object(scene)
     scene.render.fps = 12
     scene.lock_frame_selection_to_range = False
+    cycles = scene.cycles
+    cycles.denoiser = 'OPENIMAGEDENOISE'
+    cycles.denoising_use_gpu = False
+    cycles.use_denoising = False
+    cycles.preview_denoiser = 'OPTIX'
+    cycles.preview_denoising_use_gpu = True
+    cycles.use_preview_denoising = False
+    denoise_fields = ('denoiser', 'denoising_use_gpu', 'use_denoising',
+                      'preview_denoiser', 'preview_denoising_use_gpu', 'use_preview_denoising')
+    denoise_before = {field: getattr(cycles, field) for field in denoise_fields}
     objects = set(scene.objects)
     count = tuple(len(c) for c in (bpy.data.objects, bpy.data.meshes, bpy.data.cameras,
-                                   bpy.data.lights, bpy.data.collections))
+                                   bpy.data.lights, bpy.data.collections, bpy.data.worlds))
     original = setup.create_sky_world
     def fail_world(*args):
+        original(*args)
         raise RuntimeError('Injected sky failure')
     setup.create_sky_world = fail_world
     try:
@@ -220,8 +271,41 @@ def test_rollback():
     assert set(scene.objects) == objects and model in list(scene.objects)
     assert scene.render.fps == 12 and scene.camera is None and scene.world is None
     assert not scene.lock_frame_selection_to_range
+    assert {field: getattr(cycles, field) for field in denoise_fields} == denoise_before
     assert tuple(len(c) for c in (bpy.data.objects, bpy.data.meshes, bpy.data.cameras,
-                                  bpy.data.lights, bpy.data.collections)) == count
+                                  bpy.data.lights, bpy.data.collections, bpy.data.worlds)) == count
+
+
+def test_optix_gpu_defaults():
+    scene = new_scene('Denoising regression')
+    mesh_object(scene)
+    setup.setup_workspace(bpy.context)
+    cycles = scene.cycles
+    # 复现旧 render 默认值覆盖已经设好 OptiX/GPU 的 viewport。
+    cycles.denoiser = 'OPENIMAGEDENOISE'
+    cycles.denoising_use_gpu = False
+    cycles.use_denoising = False
+    cycles.preview_denoiser = 'OPTIX'
+    cycles.preview_denoising_use_gpu = True
+    cycles.denoising_input_passes = 'RGB_ALBEDO_NORMAL'
+    cycles.denoising_prefilter = 'ACCURATE'
+    cycles.denoising_quality = 'HIGH'
+    cycles.preview_denoising_input_passes = 'RGB'
+    cycles.preview_denoising_prefilter = 'FAST'
+    cycles.preview_denoising_quality = 'FAST'
+    engine = scene.render.engine = 'CYCLES'
+    report = setup.setup_workspace(bpy.context)
+    assert_settings(scene, engine)
+    assert cycles.preview_denoising_input_passes == 'RGB_ALBEDO_NORMAL'
+    assert cycles.preview_denoising_prefilter == 'ACCURATE'
+    assert cycles.preview_denoising_quality == cycles.denoising_quality == 'HIGH'
+    changed = {e['label']: e for e in report['changed']}
+    assert (changed['渲染去噪算法']['old'], changed['渲染去噪算法']['new']) == ('OpenImageDenoise', 'OptiX')
+    assert (changed['渲染去噪使用 GPU']['old'], changed['渲染去噪使用 GPU']['new']) == ('关闭', '开启')
+    unchanged = {e['label']: e for e in report['unchanged']}
+    assert unchanged['视口去噪算法']['new'] == 'OptiX'
+    assert unchanged['视口去噪使用 GPU']['new'] == '开启'
+    assert not setup.setup_workspace(bpy.context)['changed']
 
 
 def run():
@@ -240,6 +324,8 @@ def run():
             print('PASS missing_assets_and_world_connections')
             test_rollback()
             print('PASS rollback')
+            test_optix_gpu_defaults()
+            print('PASS optix_gpu_defaults_and_report')
         print('PASS_WORKSPACE_SETUP', bpy.app.version_string)
     finally:
         addon.unregister()
