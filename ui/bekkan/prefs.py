@@ -11,13 +11,18 @@ MODULES = [
     ("show_render_preset", "渲染预设"),
     ("show_toon_outline", "三渲二"),
     ("show_addonmanager", "颈椎拯救者"),
+    ("show_motionstyle", "运动曲线"),
 ]
 
 
 def module_enabled(key: str) -> bool:
-    """供面板 poll 查询。"""
+    """供面板 poll 查询。取不到偏好时按「开」处理——poll 里抛异常会让整页
+    面板（含同分类的兄弟面板）一起消失，比多显示一个面板难查得多。"""
     import bpy
-    prefs = bpy.context.preferences.addons[
-        __package__.split(".")[0]
-    ].preferences
+    try:
+        prefs = bpy.context.preferences.addons[
+            __package__.split(".")[0]
+        ].preferences
+    except Exception:
+        return True
     return getattr(prefs, key, True)
