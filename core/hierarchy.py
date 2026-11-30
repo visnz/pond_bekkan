@@ -401,20 +401,41 @@ def _p2e_group_parent(roots, active):
     return preferred or (candidates[0] if candidates else None)
 
 
-def _p2e_parent_transform(obj):
-    """保存父级的空间影响，避免重分解带旋转/非均匀缩放的物体世界矩阵。"""
-    if obj.parent is None:
-        return Matrix.Identity(4)
-    if obj.parent_type == 'OBJECT':
-        return obj.parent.matrix_world @ obj.matrix_parent_inverse
-    # 骨骼/顶点父级的有效矩阵由 Blender 已求得的世界矩阵反算。
-    return obj.matrix_world @ obj.matrix_basis.inverted()
+_P2E_TRANSFORM_FIELDS = (
+    'location', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle', 'scale',
+    'delta_location', 'delta_rotation_euler', 'delta_rotation_quaternion', 'delta_scale',
+)
+
+
+def _p2e_transform_state(obj):
+    # 直接保存通道，失败恢复时不重分解负缩放与 delta 变换。
+    return {field: tuple(getattr(obj, field)) for field in _P2E_TRANSFORM_FIELDS}
+
+
+def _p2e_matrix_close(current, previous):
+    return all(abs(a-b) <= max(1e-5, abs(b)*1e-5)
+               for row, old_row in zip(current, previous) for a, b in zip(row, old_row))
+
+
+def _p2e_set_local_matrix(obj, matrix):
+    """PSR 记录真实相对变换；仅不能写入 PSR 的剪切残差留在父级逆矩阵。"""
+    obj.location = obj.delta_location = (0, 0, 0)
+    obj.rotation_euler = obj.delta_rotation_euler = (0, 0, 0)
+    obj.rotation_quaternion = obj.delta_rotation_quaternion = (1, 0, 0, 0)
+    obj.rotation_axis_angle = (0, 0, 0, 1)
+    obj.scale = obj.delta_scale = (1, 1, 1)
+    obj.matrix_parent_inverse = Matrix.Identity(4)
+    obj.matrix_basis = matrix
+    basis = obj.matrix_basis.copy()
+    if not _p2e_matrix_close(basis, matrix):
+        # 非均匀缩放/旋转可产生剪切，Blender 的 PSR 通道不能完整表达。
+        obj.matrix_parent_inverse = matrix @ basis.inverted()
 
 
 class P2E(bpy.types.Operator):
     bl_idname = "object.parent_to_empty_visn"
     bl_label = "所选物体 到上级"
-    bl_description = "在所选原点的世界中心创建上级；同父级插入原父级下，不同父级取最外层（并列取活跃分支），保留世界变换和子树"
+    bl_description = "单选时上级承接变换，子级位置/旋转归零、缩放归一；多选时在世界中心分组，子级记录相对差值，保留世界变换和子树"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -431,13 +452,12 @@ class P2E(bpy.types.Operator):
             return {'CANCELLED'}
         try:
             parent_inverse = parent.matrix_world.inverted() if parent else Matrix.Identity(4)
-            transforms = {obj: _p2e_parent_transform(obj) for obj in roots}
         except ValueError:
             self.report({'WARNING'}, '父级或物体矩阵不可逆，未创建上级')
             return {'CANCELLED'}
         center = centro_global(objs)
         old_roots = {obj: (obj.parent, obj.parent_type, obj.parent_bone,
-                           obj.matrix_parent_inverse.copy()) for obj in roots}
+                           obj.matrix_parent_inverse.copy(), _p2e_transform_state(obj)) for obj in roots}
         old_collections = {obj: tuple(obj.users_collection) for obj in objs}
         tracked = set(objs)
         pending = list(roots)
@@ -446,6 +466,7 @@ class P2E(bpy.types.Operator):
             tracked.add(obj)
             pending.extend(obj.children)
         worlds = {obj: obj.matrix_world.copy() for obj in tracked}
+        group_world = worlds[objs[0]].copy() if len(objs) == 1 else Matrix.Translation(center)
         cols = tuple(act.users_collection) if act else (context.collection,)
         empty = None
         try:
@@ -454,17 +475,17 @@ class P2E(bpy.types.Operator):
             for col in cols:
                 col.objects.link(empty)
             empty.parent = parent
-            empty.matrix_parent_inverse = parent_inverse
-            empty.location = center
             if len(objs) == 1:
-                empty.rotation_euler = objs[0].rotation_euler
+                empty.rotation_mode = objs[0].rotation_mode
+            _p2e_set_local_matrix(empty, parent_inverse @ group_world)
             context.view_layer.update()
             inverse = empty.matrix_world.inverted()
             for obj in roots:
                 obj.parent = empty
                 obj.parent_type = 'OBJECT'
-                # 保留原局部通道，完整转移原父级影响（含父级逆矩阵/剪切）。
-                obj.matrix_parent_inverse = inverse @ transforms[obj]
+                relative = Matrix.Identity(4) if len(objs) == 1 else inverse @ worlds[obj]
+                _p2e_set_local_matrix(obj, relative)
+            expected_channels = {obj: _p2e_transform_state(obj) for obj in roots}
             # 保持既有集合规则：选中物体和新空物体放入活跃物体所在集合。
             for obj in objs:
                 for col in cols:
@@ -474,18 +495,21 @@ class P2E(bpy.types.Operator):
                     if col not in cols:
                         col.objects.unlink(obj)
             context.view_layer.update()
-            matrices = [(empty.matrix_world, Matrix.Translation(center))] if len(objs) > 1 else []
+            matrices = [(empty.matrix_world, group_world)]
             matrices.extend((obj.matrix_world, previous) for obj, previous in worlds.items())
-            if any(abs(a-b) > max(1e-5, abs(b)*1e-5) for current, previous in matrices
-                   for row, old_row in zip(current, previous) for a, b in zip(row, old_row)):
-                raise RuntimeError('约束或驱动影响世界变换，已恢复原层级')
+            channels_changed = any(abs(a-b) > 1e-5 for obj, previous in expected_channels.items()
+                                   for field, values in previous.items()
+                                   for a, b in zip(getattr(obj, field), values))
+            if channels_changed or any(not _p2e_matrix_close(a, b) for a, b in matrices):
+                raise RuntimeError('约束或驱动阻止记录相对变换，已恢复原层级')
         except Exception as error:
-            for obj, (old_parent, kind, bone, mpi) in old_roots.items():
+            for obj, (old_parent, kind, bone, mpi, channels) in old_roots.items():
                 obj.parent = old_parent
                 obj.parent_type = kind
                 obj.parent_bone = bone
                 obj.matrix_parent_inverse = mpi
-                # 局部通道从未主动改写；重写 basis 会重分解负缩放/增量变换。
+                for field, values in channels.items():
+                    setattr(obj, field, values)
             for obj, previous in old_collections.items():
                 for col in previous:
                     if col not in obj.users_collection:

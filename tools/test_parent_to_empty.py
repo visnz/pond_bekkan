@@ -58,7 +58,21 @@ def group(objects, parent, active=None):
     assert (empty.matrix_world.translation - center).length < 1e-4
     for original in scene_objects:
         assert close(original.matrix_world, worlds[original]), original.name
-        assert original.matrix_basis == bases[original], original.name
+        if original.parent == empty:
+            relative = empty.matrix_world.inverted() @ worlds[original]
+            assert close(original.matrix_parent_inverse @ original.matrix_basis, relative), original.name
+            assert (original.location - relative.translation).length < 1e-4, original.name
+        else:
+            assert original.matrix_basis == bases[original], original.name
+    if len(objects) == 1:
+        original = objects[0]
+        assert close(empty.matrix_world, worlds[original])
+        assert original.matrix_parent_inverse == Matrix.Identity(4)
+        assert original.matrix_basis == Matrix.Identity(4)
+        assert tuple(original.location) == tuple(original.rotation_euler) == (0,0,0)
+        assert tuple(original.scale) == (1,1,1)
+        assert tuple(original.delta_location) == tuple(original.delta_rotation_euler) == (0,0,0)
+        assert tuple(original.delta_scale) == (1,1,1)
     assert list(bpy.context.selected_objects) == [empty]
     return empty
 
@@ -75,6 +89,9 @@ def test_shared_parent():
         assert all(child.parent == empty for child in children)
         if inverse:
             assert (empty.matrix_world.translation - Vector((4,0,0))).length < 1e-4
+            for child, offset in zip(children, (-4,0,4)):
+                assert abs(child.location.x - offset) < 1e-4
+                assert close(child.matrix_parent_inverse, Matrix.Identity(4))
         second = group(children, empty)
         assert second.parent == empty
     print('PASS shared_parent_parent_inverse_and_repeat')
@@ -118,14 +135,36 @@ def test_selected_parent_child():
 
 
 def test_single_and_collections():
-    new_scene('Single')
-    parent = obj('Parent', (5,2,1))
-    parent.rotation_euler = (0.1,0.2,0.4)
-    parent.scale = (2,1,0.5)
-    child = obj('Single child', (1,3,0), parent, True)
-    child.rotation_mode = 'QUATERNION'
-    child.rotation_quaternion = (0.98,0,0,0.2)
-    group([child], parent)
+    for mode in ('XYZ', 'QUATERNION', 'AXIS_ANGLE'):
+        for has_parent in (False, True):
+            new_scene('Single ' + mode + str(has_parent))
+            parent = obj('Parent', (5,2,1)) if has_parent else None
+            if parent:
+                parent.rotation_euler = (0.1,0.2,0.4)
+                parent.scale = (2,1,0.5)
+            child = obj('Single child', (1,3,0), parent, True)
+            child.rotation_mode = mode
+            if mode == 'XYZ':
+                child.rotation_euler = (0.2,0.3,0.4)
+            elif mode == 'QUATERNION':
+                child.rotation_quaternion = (0.98,0,0,0.2)
+            else:
+                child.rotation_axis_angle = (0.4,0,0,1)
+            child.scale = (-2,3,0.5)
+            child.delta_location = (0.2,-0.3,0.5)
+            child.delta_scale = (1.5,0.5,2)
+            bpy.context.view_layer.update()
+            descendant = obj('Unselected descendant', (0,2,1), child)
+            empty = group([child], parent)
+            assert empty.rotation_mode == mode and child.rotation_mode == mode
+            assert descendant.parent == child
+            # 包裹移动：零局部变换的子对象跟随新组，子树仍保持。
+            old_world = child.matrix_world.copy()
+            empty.location.x += 2
+            bpy.context.view_layer.update()
+            assert close(child.matrix_world, empty.matrix_world)
+            assert not close(child.matrix_world, old_world)
+            assert close(descendant.matrix_world, child.matrix_world @ descendant.matrix_basis)
     new_scene('Collections')
     a,b = obj('A',(0,0,0)), obj('B',(4,0,0))
     first,second = bpy.data.collections.new('First'), bpy.data.collections.new('Second')
@@ -137,7 +176,7 @@ def test_single_and_collections():
     bpy.context.scene.collection.objects.unlink(b)
     empty = group([a,b], None, b)
     assert set(empty.users_collection) == set(a.users_collection) == set(b.users_collection) == {second}
-    print('PASS single_rotation_mode_and_original_collection_policy')
+    print('PASS single_zero_psr_rotation_modes_delta_subtree_move_and_collections')
 
 
 def test_cancel_and_pond():
