@@ -7,34 +7,50 @@ import bpy
 
 from . import (snapshot_panel, analyzer_panel, light_compose_panel,
                lightdesk_panel, unselectable_panel, panels, outline_panel, addonmanager_panel,
-               shader_panel, geometry_panel)
+               shader_panel, geometry_panel, print_panel, motionstyle_panel)
 from ...core import addonmanager as _am_core
 
 
+def _safe(fn):
+    """单个面板注册失败不牵连后面的：热重载/重复注册时曾经整链断掉，
+    结果是一部分面板静默消失（曲线还在画，侧栏却空了）。"""
+    try:
+        fn()
+    except Exception as exc:
+        print(f"[bekkan] {getattr(fn, '__module__', '?')}.{getattr(fn, '__name__', '?')} "
+              f"失败：{type(exc).__name__}: {exc}")
+
+
 def register():
-    snapshot_panel.register()
-    analyzer_panel.register()
-    light_compose_panel.register()
-    lightdesk_panel.register()
-    unselectable_panel.register()
-    panels.register()
-    outline_panel.register()
-    shader_panel.register()
-    geometry_panel.register()
-    _am_core.register()
-    addonmanager_panel.register()
+    _safe(snapshot_panel.register)
+    _safe(analyzer_panel.register)
+    _safe(light_compose_panel.register)
+    _safe(lightdesk_panel.register)
+    _safe(unselectable_panel.register)
+    _safe(panels.register)
+    _safe(outline_panel.register)
+    _safe(shader_panel.register)
+    _safe(geometry_panel.register)
+    _safe(print_panel.register)
+    _safe(motionstyle_panel.register)   # Graph Editor 侧栏「动画」页（不在 3D 视图）
+    _safe(_am_core.register)
+    _safe(addonmanager_panel.register)
 
 
 def unregister():
-    # 先恢复被管理器移动过的面板，再注销本模式 UI
-    addonmanager_panel.unregister()
-    _am_core.unregister()
-    geometry_panel.unregister()
-    shader_panel.unregister()
-    outline_panel.unregister()
-    panels.unregister()
-    unselectable_panel.unregister()
-    lightdesk_panel.unregister()
-    light_compose_panel.unregister()
-    analyzer_panel.unregister()
-    snapshot_panel.unregister()
+    # 先恢复被管理器移动过的面板，再注销本模式 UI。
+    # 同样逐项包裹：某一项抛 "may not be registered" 时若直接中断，
+    # 剩下的类会残留，再来一次注册就撞 "already registered"，整页消失。
+    _safe(addonmanager_panel.unregister)
+    _safe(_am_core.unregister)
+    _safe(motionstyle_panel.unregister)
+    _safe(print_panel.unregister)
+    _safe(geometry_panel.unregister)
+    _safe(shader_panel.unregister)
+    _safe(outline_panel.unregister)
+    _safe(panels.unregister)
+    _safe(unselectable_panel.unregister)
+    _safe(lightdesk_panel.unregister)
+    _safe(light_compose_panel.unregister)
+    _safe(analyzer_panel.unregister)
+    _safe(snapshot_panel.unregister)
