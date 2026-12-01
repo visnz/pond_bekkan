@@ -7,6 +7,8 @@ import json
 from .prefs import module_enabled
 from ...core import breath
 from ...core import skirt_autosway
+from ...core import debug
+from . import playblast_panel
 
 
 def _size_report_tab_changed(self, context):
@@ -556,6 +558,9 @@ class BEKKAN_PT_plugin_debug(BekkanPanelBase, bpy.types.Panel):
 
     def draw(self, context):
         self.layout.operator('wm.reload_pond_bekkan_visn')
+        self.layout.operator('wm.pull_reload_pond_bekkan_visn')
+        if debug.update_status():
+            self.layout.label(text=debug.update_status(), icon='TIME')
         self.layout.operator("render.open_addon_folder",
                              text="打开插件所在文件夹", icon='FILE_FOLDER')
 
@@ -580,8 +585,10 @@ _classes = (
 def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
+    playblast_panel.register()
 
 
 def unregister():
+    playblast_panel.unregister()
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)

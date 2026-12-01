@@ -16,7 +16,9 @@ class BEKKAN_PT_geometry_scripts(bpy.types.Panel):
         return current_geometry_tree(context) is not None
 
     def draw(self, context):
-        self.layout.operator('node.expose_group_inputs_visn', icon='NODETREE')
+        column = self.layout.column(align=True)
+        column.operator('node.expose_group_inputs_visn', icon='NODETREE')
+        column.operator('node.labels_to_names_visn')
 
 
 def register():

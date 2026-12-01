@@ -33,6 +33,7 @@ class BEKKAN_PT_shader_scripts(bpy.types.Panel):
             layout.operator('node.selected_images_non_color_visn', text='图片转Non-Color', icon='IMAGE_DATA')
             layout.operator('analyzer.fix_normal_colorspace_visn', text='修复全局法线Non-Color', icon='NODE_MATERIAL')
             layout.operator('node.select_unrelated_shader_nodes_visn', text='选中无关输出节点', icon='RESTRICT_SELECT_OFF')
+            layout.operator('node.labels_to_names_visn')
         layout.operator('material.cycles_clay_visn', text='Cy白膜适配', icon='NODE_MATERIAL')
         layout.operator('material.cancel_cycles_clay_visn', text='取消白膜适配', icon='NODE_MATERIAL')
         if not material_mode:
