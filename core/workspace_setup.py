@@ -49,6 +49,7 @@ _SETTING_NAMES = {
     'preview_denoising_prefilter': ('Cycles', '视口去噪预过滤'),
     'preview_denoising_quality': ('Cycles', '视口去噪质量'),
     'preview_denoising_use_gpu': ('Cycles', '视口去噪使用 GPU'),
+    'use_motion_blur': ('通用', '运动模糊'),
     'compositor_device': ('通用', '合成器设备'),
     'use_persistent_data': ('Cycles', 'Persistent Data'),
     'view_transform': ('色彩', 'View Transform'),
@@ -224,10 +225,12 @@ def render_settings_plan(scene):
         (cycles, 'use_preview_denoising', True),
         # 算法/GPU 是 setup 的明确目标，不能从 render 的旧默认值覆盖 viewport。
         (cycles, 'use_denoising', True),
-        (cycles, 'denoiser', 'OPTIX'),
+        (cycles, 'denoiser', 'OPENIMAGEDENOISE'),
         (cycles, 'preview_denoiser', 'OPTIX'),
         (cycles, 'denoising_use_gpu', True),
         (cycles, 'preview_denoising_use_gpu', True),
+        # Blender 5.2+ 两引擎共用 Render 的运动模糊开关。
+        (render, 'use_motion_blur', True),
         (render, 'compositor_device', 'GPU'),
         (render, 'use_persistent_data', True),
         (scene.view_settings, 'view_transform', 'ACES 2.0'),

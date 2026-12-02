@@ -221,6 +221,7 @@ class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
         row = col.row(align=True)
         row.operator('view3d.setup_workspace_visn', icon='SETTINGS')
         row.operator('wm.workspace_setup_report_visn', text='', icon='INFO')
+        col.operator('scene.collection_lookdev_visn', icon='SCENE_DATA')
         col.separator()
         col.operator("object.fast_camera_visn", icon='CAMERA_DATA')
         col.operator("object.cspzt_camera_visn", icon='VIEW_CAMERA')
@@ -582,13 +583,20 @@ _classes = (
 )
 
 
+def _lookdev_collection_menu(menu, context):
+    menu.layout.separator()
+    menu.layout.operator('scene.collection_lookdev_visn', icon='SCENE_DATA')
+
+
 def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
     playblast_panel.register()
+    bpy.types.OUTLINER_MT_collection.append(_lookdev_collection_menu)
 
 
 def unregister():
+    bpy.types.OUTLINER_MT_collection.remove(_lookdev_collection_menu)
     playblast_panel.unregister()
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)

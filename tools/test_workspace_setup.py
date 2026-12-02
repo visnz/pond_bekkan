@@ -24,8 +24,10 @@ def assert_denoising(scene):
     cycles = scene.cycles
     assert cycles.device == 'GPU'
     assert cycles.use_denoising and cycles.use_preview_denoising
-    assert cycles.denoiser == cycles.preview_denoiser == 'OPTIX'
+    assert cycles.denoiser == 'OPENIMAGEDENOISE'
+    assert cycles.preview_denoiser == 'OPTIX'
     assert cycles.denoising_use_gpu and cycles.preview_denoising_use_gpu
+    assert scene.render.use_motion_blur
 
 
 def assert_bootstrap(scene):
@@ -126,7 +128,7 @@ def test_repeat_and_exact_report(scene):
     sun.data.energy = 3.75
     camera.data.dof.aperture_fstop = 9
     report = setup.setup_workspace(bpy.context)
-    assert not report['changed'] and len(report['unchanged']) == 32
+    assert not report['changed'] and len(report['unchanged']) == 33
     assert all(a['status'] == 'PRESERVED' for a in report['scene_actions'])
     assert (set(scene.objects), scene.camera, scene.world) == (objects, camera, world)
     assert sun.data.energy == 3.75 and camera.data.dof.aperture_fstop == 9
@@ -242,8 +244,9 @@ def test_rollback():
     model = mesh_object(scene)
     scene.render.fps = 12
     scene.lock_frame_selection_to_range = False
+    scene.render.use_motion_blur = False
     cycles = scene.cycles
-    cycles.denoiser = 'OPENIMAGEDENOISE'
+    cycles.denoiser = 'OPTIX'
     cycles.denoising_use_gpu = False
     cycles.use_denoising = False
     cycles.preview_denoiser = 'OPTIX'
@@ -271,18 +274,19 @@ def test_rollback():
     assert set(scene.objects) == objects and model in list(scene.objects)
     assert scene.render.fps == 12 and scene.camera is None and scene.world is None
     assert not scene.lock_frame_selection_to_range
+    assert not scene.render.use_motion_blur
     assert {field: getattr(cycles, field) for field in denoise_fields} == denoise_before
     assert tuple(len(c) for c in (bpy.data.objects, bpy.data.meshes, bpy.data.cameras,
                                   bpy.data.lights, bpy.data.collections, bpy.data.worlds)) == count
 
 
-def test_optix_gpu_defaults():
+def test_denoising_and_motion_blur_defaults():
     scene = new_scene('Denoising regression')
     mesh_object(scene)
     setup.setup_workspace(bpy.context)
     cycles = scene.cycles
-    # 复现旧 render 默认值覆盖已经设好 OptiX/GPU 的 viewport。
-    cycles.denoiser = 'OPENIMAGEDENOISE'
+    # Render 改为 OIDN，Viewport 保留 OptiX/GPU，分别设置不互相覆盖。
+    cycles.denoiser = 'OPTIX'
     cycles.denoising_use_gpu = False
     cycles.use_denoising = False
     cycles.preview_denoiser = 'OPTIX'
@@ -293,6 +297,7 @@ def test_optix_gpu_defaults():
     cycles.preview_denoising_input_passes = 'RGB'
     cycles.preview_denoising_prefilter = 'FAST'
     cycles.preview_denoising_quality = 'FAST'
+    scene.render.use_motion_blur = False
     engine = scene.render.engine = 'CYCLES'
     report = setup.setup_workspace(bpy.context)
     assert_settings(scene, engine)
@@ -300,11 +305,16 @@ def test_optix_gpu_defaults():
     assert cycles.preview_denoising_prefilter == 'ACCURATE'
     assert cycles.preview_denoising_quality == cycles.denoising_quality == 'HIGH'
     changed = {e['label']: e for e in report['changed']}
-    assert (changed['渲染去噪算法']['old'], changed['渲染去噪算法']['new']) == ('OpenImageDenoise', 'OptiX')
+    assert (changed['渲染去噪算法']['old'], changed['渲染去噪算法']['new']) == ('OptiX', 'OpenImageDenoise')
+    assert (changed['运动模糊']['group'], changed['运动模糊']['old'], changed['运动模糊']['new']) == ('通用', '关闭', '开启')
     assert (changed['渲染去噪使用 GPU']['old'], changed['渲染去噪使用 GPU']['new']) == ('关闭', '开启')
     unchanged = {e['label']: e for e in report['unchanged']}
     assert unchanged['视口去噪算法']['new'] == 'OptiX'
     assert unchanged['视口去噪使用 GPU']['new'] == '开启'
+    for renderer in ('BLENDER_EEVEE', 'CYCLES'):
+        scene.render.engine = renderer
+        assert scene.render.use_motion_blur
+    assert scene.render.engine == engine
     assert not setup.setup_workspace(bpy.context)['changed']
 
 
@@ -324,8 +334,8 @@ def run():
             print('PASS missing_assets_and_world_connections')
             test_rollback()
             print('PASS rollback')
-            test_optix_gpu_defaults()
-            print('PASS optix_gpu_defaults_and_report')
+            test_denoising_and_motion_blur_defaults()
+            print('PASS oidn_render_optix_viewport_motion_blur_and_report')
         print('PASS_WORKSPACE_SETUP', bpy.app.version_string)
     finally:
         addon.unregister()

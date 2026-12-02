@@ -3,6 +3,7 @@ import bpy
 
 from ...core.shader_tools import current_material_tree
 from ...core.fotosketcher import status_for
+from . import material_detail_panel
 
 
 class BEKKAN_PT_shader_scripts(bpy.types.Panel):
@@ -67,7 +68,9 @@ class BEKKAN_PT_shader_scripts(bpy.types.Panel):
 
 def register():
     bpy.utils.register_class(BEKKAN_PT_shader_scripts)
+    material_detail_panel.register()
 
 
 def unregister():
+    material_detail_panel.unregister()
     bpy.utils.unregister_class(BEKKAN_PT_shader_scripts)
