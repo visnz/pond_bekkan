@@ -100,7 +100,7 @@ def advance():
             elif state['step'] == 4:
                 assert md.verify(mat, 'DATA', state['id'])['valid']
                 assert len(mat.node_tree.nodes) == 9
-                assert bpy.ops.material.detail_cycle_visn() == {'FINISHED'}
+                assert bpy.types.Operator.bl_rna_get_subclass_py('MATERIAL_OT_detail_cycle_visn') is None
                 state['undo_redo'] = True
                 bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'constant.blend'))
             else:

@@ -170,6 +170,10 @@ def _normalize(config):
                  "scale": _triple(source.get("scale"), "scale", [1, 1, 1]),
                  "location": _triple(source.get("location"), "location", [0, 0, 0]),
                  "rotation": _triple(source.get("rotation"), "rotation", [0, 0, 0])}
+        if 'coordinates' in source:
+            if source['coordinates'] not in {'UV', 'TEXCOORD_UV', 'OBJECT', 'GENERATED'}:
+                raise LookdevError('Unsupported coordinate source')
+            layer['coordinates'] = source['coordinates']
         if empty_image:
             layer["empty_image"] = True
         elif image_name:
@@ -242,6 +246,8 @@ def _preflight(mat, config):
             raise LookdevError("Unlinked target has a driver or node-tree animation; use an explicit linked anchor")
     for layer in config["layers"]:
         for obj in objects:
+            if layer.get('coordinates', 'UV') != 'UV':
+                continue
             if obj.type != "MESH":
                 raise LookdevError("UV validation currently supports mesh users only")
             if obj.data.uv_layers.get(layer["uv_map"]) is None:
@@ -298,11 +304,13 @@ def _build_layer(tree, operation_id, index, layer, image, origin):
     """Create one editable branch. Kept separate for transaction failure testing."""
     prefix = "layer_%d_" % index
     frame = _new_node(tree, "NodeFrame", operation_id, prefix + "frame")
-    frame.label = "%02d | %s | UV / scale / mix" % (index + 1, layer["label"])
+    coordinates = layer.get('coordinates', 'UV')
+    frame.label = "%02d | %s | %s / scale / mix" % (index + 1, layer["label"],
+        {'UV':'UV', 'TEXCOORD_UV':'UV', 'OBJECT':'Object', 'GENERATED':'Generated'}[coordinates])
     frame.use_custom_color = True
     frame.color = (0.17, 0.22, 0.27)
     frame.location = origin
-    uv = _new_node(tree, "ShaderNodeUVMap", operation_id, prefix + "uv")
+    uv = _new_node(tree, 'ShaderNodeUVMap' if coordinates == 'UV' else 'ShaderNodeTexCoord', operation_id, prefix + 'uv')
     mapping = _new_node(tree, "ShaderNodeMapping", operation_id, prefix + "mapping")
     texture = _new_node(tree, "ShaderNodeTexImage", operation_id, prefix + "image")
     mix = _new_node(tree, "ShaderNodeMixRGB", operation_id, prefix + "mix")
@@ -314,8 +322,9 @@ def _build_layer(tree, operation_id, index, layer, image, origin):
     texture.location = (410, -250)
     mix.location = (710, 0)
     uv.width, mapping.width, texture.width, mix.width = 160, 190, 250, 190
-    uv.uv_map = layer["uv_map"]
-    uv.label = "UV | " + layer["uv_map"]
+    if coordinates == 'UV':
+        uv.uv_map = layer['uv_map']
+    uv.label = 'UV | ' + layer['uv_map'] if coordinates == 'UV' else 'Texture Coordinate'
     mapping.label = "Texture scale / orientation"
     mapping.inputs["Scale"].default_value = layer["scale"]
     mapping.inputs["Location"].default_value = layer["location"]
@@ -327,7 +336,7 @@ def _build_layer(tree, operation_id, index, layer, image, origin):
     mix.use_clamp = False
     mix.inputs[0].default_value = layer["factor"]
     mix.label = "%02d | %s | strength" % (index + 1, layer["label"])
-    tree.links.new(uv.outputs["UV"], mapping.inputs["Vector"])
+    tree.links.new(uv.outputs[{'UV':'UV', 'TEXCOORD_UV':'UV', 'OBJECT':'Object', 'GENERATED':'Generated'}[coordinates]], mapping.inputs['Vector'])
     tree.links.new(mapping.outputs["Vector"], texture.inputs["Vector"])
     tree.links.new(texture.outputs["Color"], mix.inputs[2])
     return mix

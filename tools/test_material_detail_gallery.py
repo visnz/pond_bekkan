@@ -41,6 +41,7 @@ try:
     before = (len(tree.nodes), len(tree.links))
     ids = set(bpy.data.images)
     settings = mat.material_detail_visn
+    settings.use_image_prefix = False  # 保留此组对全部图片来源的兼容回归。
     assert settings.count == 1 and settings.borrow_a
     assert gallery.selected_image(mat) == source
     assert 'file_' + str(source.session_uid) in [item[0] for item in gallery._items(mat, None)]

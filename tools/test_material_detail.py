@@ -1,6 +1,7 @@
 """隔离后台：插件适配、重复/手调、共享、依赖保护、文件目标锁定与旧 manifest 兼容。"""
 import importlib
 import json
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -17,6 +18,11 @@ def state(tree):
               node.get(md.color.OWNER), node.get(md.channels.OWNER)) for node in tree.nodes],
             sorted((link.from_node.name, link.from_socket.identifier, link.to_node.name,
                     link.to_socket.identifier) for link in tree.links))
+
+
+def graph(snapshot):
+    # 移除恢复拓扑；已让出的节点间距保留，位置恢复由原生撤销负责。
+    return ([(row[0], row[1], *row[3:]) for row in snapshot[0]], snapshot[1])
 
 
 def refuse(function, *args):
@@ -58,16 +64,17 @@ try:
     tree.links.new(normal_tex.outputs['Color'], normal.inputs['Color'])
     tree.links.new(normal.outputs['Normal'], shader.inputs['Normal'])
     settings = mat.material_detail_visn
+    settings.normal_asset_file = os.environ.get('VISN_TEST_NORMAL_ASSET', '')
     assert settings.borrow_a and settings.borrow_b
     # 旧目标/UV覆盖字段不再参与选择；只认当前恰好单选的 BSDF。
     settings.target_node = 'Ignored legacy node'
     settings.uv_a = settings.uv_b = 'Ignored legacy UV'
     for node in tree.nodes:
         node.select = False
-    refuse(md.plan, mat)
+    assert md.shader_target(mat) == shader  # 唯一BSDF无需选择。
     shader.select = True
     color_tex.select = True
-    refuse(md.plan, mat)
+    assert md.shader_target(mat) == shader
     color_tex.select = False
     assert md.shader_target(mat) == shader
     baseline = state(tree)
@@ -105,19 +112,45 @@ try:
     _, third, _ = md.apply(mat)
     assert len({first, second, third}) == 3 and len(md.layer_units(mat)) == 3
     assert all(md.verify(mat, 'COLOR', token)['valid'] for token in (first, second, third))
-    context = SimpleNamespace(space_data=None)
-    assert [md.cycle_layer(context, mat)['id'] for _ in range(4)] == [first, second, third, first]
     md.remove(mat, 'COLOR', second)
     assert md.verify(mat, 'COLOR', first)['valid'] and md.verify(mat, 'COLOR', third)['valid']
     md.remove(mat, 'COLOR', first)
     assert md.verify(mat, 'COLOR', third)['valid']
     md.remove(mat, 'COLOR', third)
-    assert state(tree) == baseline
+    assert graph(state(tree)) == graph(baseline)
     for node in tree.nodes:
         node.select = node == shader
     kind, op, result = md.apply(mat)
     mix = next(node for node in tree.nodes if node.get(md.color.OWNER) == op and node.type == 'MIX_RGB')
-    print('PASS_STACK_CYCLE_SPLICE')
+    print('PASS_STACK_SPLICE')
+    # 用户在候选图和Mix之间手加Gamma并放进层Frame后，仍可连续叠加。
+    frame = mix.parent
+    candidate = mix.inputs[2].links[0].from_socket
+    gamma = tree.nodes.new('ShaderNodeGamma')
+    gamma.parent = frame
+    gamma.inputs['Gamma'].default_value = 1.8
+    tree.links.new(candidate, gamma.inputs['Color'])
+    tree.links.new(gamma.outputs['Color'], mix.inputs[2])
+    original_manifest = frame[md.color.MANIFEST]
+    manual = state(tree)
+    assert not md.verify(mat, kind, op)['valid']
+    _, first_extra, _ = md.apply(mat)
+    assert frame[md.color.MANIFEST] == original_manifest
+    assert md.verify(mat, kind, first_extra)['valid']
+    _, second_extra, _ = md.apply(mat)
+    assert md.verify(mat, kind, first_extra)['valid'] and md.verify(mat, kind, second_extra)['valid']
+    assert gamma.parent == frame and abs(gamma.inputs['Gamma'].default_value - 1.8) < 1e-6
+    assert mix.inputs[2].links[0].from_node == gamma
+    # 删除任意新层不能删除、认领或覆盖手动Gamma；改过的旧层仍拒绝自动删除。
+    md.remove(mat, kind, first_extra)
+    assert md.verify(mat, kind, second_extra)['valid']
+    md.remove(mat, kind, second_extra)
+    assert graph(state(tree)) == graph(manual) and frame[md.color.MANIFEST] == original_manifest
+    refuse(md.remove, mat, kind, op)
+    tree.links.new(candidate, mix.inputs[2])
+    tree.nodes.remove(gamma)
+    assert md.verify(mat, kind, op)['valid']
+    print('PASS_MANUAL_GAMMA_STACK_PRESERVED')
     # 外连冲突、外部驱动以及 NLA 依赖不能被移除操作破坏。
     extra = tree.links.new(mix.outputs[0], shader.inputs['Emission Color'])
     refuse(md.remove, mat, kind, op)
@@ -140,17 +173,18 @@ try:
     refuse(md.remove, mat, kind, op)
     animation.nla_tracks.remove(track)
     md.remove(mat, kind, op)
-    assert state(tree) == baseline
+    assert graph(state(tree)) == graph(baseline)
     print('PASS_REMOVAL_DEPENDENCIES')
     settings.borrow_a = settings.borrow_b = True
     original_verify = md.verify
+    rollback_before = state(tree)
     md.verify = lambda *args: {'valid': False}
     try:
         try:
             md.apply(mat)
             raise AssertionError('Expected scale rollback')
         except ValueError:
-            assert state(tree) == baseline
+            assert state(tree) == rollback_before
     finally:
         md.verify = original_verify
     print('PASS_SCALE_ROLLBACK')
@@ -168,15 +202,17 @@ try:
     refuse(md.plan, mat)
     animation.nla_tracks.remove(track)
     tree.links.new(color_tex.outputs['Color'], shader.inputs['Base Color'])
-    # 法线在原解码节点 Color 前，保留原 Strength、空间和输出。
+    # 法线在原解码之后，原图/Strength保留，新组A接原法线，B接候选解码。
     settings.channel = 'NORMAL'
     settings.borrow_a = settings.borrow_b = True
     kind, op, result = md.apply(mat)
     assert result['status'] == 'applied'
     assert md.verify(mat, kind, op)['neutral']
-    assert len([node for node in tree.nodes if node.type == 'NORMAL_MAP']) == 1
+    assert len([node for node in tree.nodes if node.type == 'NORMAL_MAP']) == 2
     assert abs(normal.inputs['Strength'].default_value - 0.35) < 1e-6
-    assert shader.inputs['Normal'].links[0].from_node == normal
+    blend = shader.inputs['Normal'].links[0].from_node
+    assert blend.type == 'GROUP' and blend.inputs['法线 A'].links[0].from_node == normal
+    assert blend.inputs['B 强度'].default_value == 0
     for node in tree.nodes:
         if node.get(md.channels.OWNER) == op and node.type == 'MAPPING':
             assert tuple(node.inputs['Rotation'].default_value) == (0, 0, 0)
@@ -192,7 +228,7 @@ try:
     assert any(node.type == 'VALUE' and node.get(md.channels.ROLE) == 'original_0' for node in metal_nodes)
     assert next(node for node in metal_nodes if node.type == 'TEX_IMAGE').image is None
     md.remove(mat, metal_kind, metal_op)
-    assert state(tree) == before and not shader.inputs['Metallic'].is_linked
+    assert graph(state(tree)) == graph(before) and not shader.inputs['Metallic'].is_linked
     settings.channel = 'ROUGHNESS'
     second = bpy.data.objects.new('Shared mesh user', obj.data)
     bpy.context.collection.objects.link(second)

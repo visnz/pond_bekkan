@@ -15,15 +15,14 @@ try:
     bpy.ops.wm.open_mainfile(filepath=str(path))
     material = bpy.data.materials['Renamed pinned material']
     settings = material.material_detail_visn
+    assert settings.use_image_prefix and settings.image_prefix == '00_detail_'
     operations = md.operations(material)
     assert settings.count == 1 and len(operations) == 3 and len(md.layer_units(material)) == 3
     assert settings.image_source == 'ASSET' and len(settings.asset_files) == 12
     assert Path(settings.library_root).resolve() == path.parent / 'assets'
-    assert Path(settings.asset_path).name == 'scratch-11.png'
+    assert Path(settings.asset_path).name == '00_detail_scratch-11.png'
     assert Path(json.loads(settings.asset_json_files)[0]).name == 'description.json'
-    assert settings.image_a.name == 'Red candidate' and not settings.borrow_a
-    # 自定义ID属性在部分版本仍随文件保存；有值时必须指向现存层。
-    assert not settings.focus_unit or settings.focus_unit in {unit['key'] for unit in md.layer_units(material)}
+    assert settings.image_a.name == '00_detail_Red candidate' and not settings.borrow_a
     first, second, third = operations
     for operation in operations:
         assert md.verify(material, operation['kind'], operation['id'])['valid']

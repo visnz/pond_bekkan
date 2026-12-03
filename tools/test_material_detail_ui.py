@@ -1,4 +1,4 @@
-"""隔离 GUI：双来源、逐次叠层、循环定位、撤销/保存/重载和 Mix0 渲染对照。"""
+"""隔离 GUI：双来源、叠层不跳视图、撤销/保存/重载和 Mix0 渲染对照。"""
 import importlib
 import json
 import os
@@ -34,7 +34,7 @@ texture = tree.nodes.new('ShaderNodeTexImage')
 texture.image = image
 texture.location = (-500, 200)
 tree.links.new(texture.outputs['Color'], shader.inputs['Base Color'])
-candidate = bpy.data.images.new('Red candidate', width=8, height=8)
+candidate = bpy.data.images.new('00_detail_Red candidate', width=8, height=8)
 candidate.generated_color = (0.8, 0.01, 0.01, 1)
 other = bpy.data.objects.new('Other active object', obj.data.copy())
 bpy.context.collection.objects.link(other)
@@ -51,7 +51,7 @@ for index in range(12):
     strokes = ((xs - (index + 1) * 0.15 * ys) % (8 + index * 2)) < (1 + index % 3)
     pixels[strokes, :3] = 1
     fixture.pixels.foreach_set(pixels.reshape(-1))
-    fixture.save_render(str(ASSETS / f'scratch-{index:02d}.png'))
+    fixture.save_render(str(ASSETS / f'00_detail_scratch-{index:02d}.png'))
 bpy.data.images.remove(fixture)
 (ASSETS / 'description.json').write_text('{"description":"Shader Agent chooses the use"}', encoding='utf-8')
 area = next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D')
@@ -71,7 +71,7 @@ scene.render.resolution_percentage = 100
 scene.render.image_settings.media_type = 'IMAGE'
 scene.render.image_settings.file_format = 'PNG'
 scene.render.dither_intensity = 0
-state = {'step': 0, 'material': material.name}
+state = {'step': 0, 'material': material.name, 'candidate_colorspace_before':candidate.colorspace_settings.name}
 
 
 def current():
@@ -143,13 +143,27 @@ def advance():
             elif step == 1:
                 assert md.root_material(bpy.context) == mat
                 state['before'] = snapshot(mat)
+                state['positions_before'] = {node.name: list(node.location) for node in mat.node_tree.nodes}
+                region = next(region for region in area.regions if region.type == 'WINDOW')
+                state['view_before'] = [*region.view2d.region_to_view(0,0),
+                    *region.view2d.region_to_view(region.width,region.height)]
                 bpy.ops.ed.undo_push(message='Before material detail')
             elif step == 2:
                 add_from_sidebar()
                 state['after'] = snapshot(mat)
+                state['positions_after'] = {name:list(mat.node_tree.nodes[name].location) for name in state['positions_before']}
                 assert len(md.layer_units(mat)) == 1 and len(mat.node_tree.nodes) == 9
+                assert bpy.data.images['00_detail_Red candidate'].colorspace_settings.name == 'Non-Color'
                 assert md.shader_target(mat).type == 'BSDF_PRINCIPLED'
             elif step == 3:
+                owned = [node for node in mat.node_tree.nodes if node.get(md.color.OWNER)]
+                assert all(node.select for node in owned)
+                window_region = next(region for region in area.regions if region.type == 'WINDOW')
+                view = window_region.view2d
+                state['view_after'] = [*view.region_to_view(0,0),
+                    *view.region_to_view(window_region.width,window_region.height)]
+                assert all(abs(a-b)<.001 for a,b in zip(state['view_before'],state['view_after']))
+                state['view_unchanged'] = True
                 after = render('after')
                 diff = [abs(a-b) for a,b in zip(after, state['before_pixels'])]
                 state['render_mae'], state['render_max'] = sum(diff) / len(diff), max(diff)
@@ -157,9 +171,14 @@ def advance():
                 assert bpy.ops.ed.undo() == {'FINISHED'}
             elif step == 4:
                 assert snapshot(current()) == state['before']
+                assert {name:list(mat.node_tree.nodes[name].location) for name in state['positions_before']} == state['positions_before']
+                assert bpy.data.images['00_detail_Red candidate'].colorspace_settings.name == state['candidate_colorspace_before']
                 assert bpy.ops.ed.redo() == {'FINISHED'}
             elif step == 5:
                 assert snapshot(current()) == state['after']
+                assert {name:list(mat.node_tree.nodes[name].location) for name in state['positions_after']} == state['positions_after']
+                assert bpy.data.images['00_detail_Red candidate'].colorspace_settings.name == 'Non-Color'
+                state['colorspace_undo_redo'] = True
                 state['add_undo_redo'] = True
                 first = md.operations(mat)[0]
                 mix = next(n for n in mat.node_tree.nodes if n.get(md.color.OWNER) == first['id'] and n.type == 'MIX_RGB')
@@ -174,16 +193,7 @@ def advance():
                 assert all(md.verify(mat, op['kind'], op['id'])['valid'] for op in md.operations(mat))
                 state['tuning_preserved'] = True
             elif step == 6:
-                units = md.layer_units(mat)
-                keys = []
-                for expected in (units[0], units[1], units[0]):
-                    with bpy.context.temp_override(region=next(r for r in area.regions if r.type == 'UI')):
-                        assert bpy.ops.material.detail_cycle_visn('EXEC_DEFAULT') == {'FINISHED'}
-                    assert settings.focus_unit == expected['key']
-                    assert mat.node_tree.nodes.active.parent == expected['frame']
-                    keys.append(settings.focus_unit)
-                assert keys[0] != keys[1] and keys[0] == keys[2]
-                state['cycle'] = True
+                assert bpy.types.Operator.bl_rna_get_subclass_py('MATERIAL_OT_detail_cycle_visn') is None
                 select_shader(mat)
                 images_before, graph_before = len(bpy.data.images), snapshot(mat)
                 settings.image_source, settings.library_root = 'ASSET', str(ASSETS)
@@ -221,7 +231,7 @@ def advance():
                 state['root_modes_reload'] = True
             elif step == 9:
                 assert len(md.layer_units(mat)) == 3 and len(settings.asset_files) == 12
-                assert settings.image_a.name == 'Red candidate'
+                assert settings.image_a.name == '00_detail_Red candidate'
                 gallery = importlib.import_module(ROOT.name + '.ui.bekkan.material_detail_gallery')
                 assert len(gallery._items(mat, bpy.context)) == 13
                 assert gallery._file_icon(settings.asset_path) > 0
@@ -229,8 +239,13 @@ def advance():
                 select_shader(mat)
                 bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'detail.blend'))
                 assert 'CANCELLED' not in bpy.ops.wm.call_panel(name='BEKKAN_PT_material_detail', keep_open=True)
-            else:
+            elif step == 10:
                 bpy.ops.screen.screenshot(filepath=str(OUT / 'interface.png'))
+                assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_material_detail_settings')
+                assert settings.use_image_prefix and settings.image_prefix == '00_detail_'
+                assert 'CANCELLED' not in bpy.ops.wm.call_panel(name='BEKKAN_PT_material_detail_settings', keep_open=True)
+            else:
+                bpy.ops.screen.screenshot(filepath=str(OUT / 'settings.png'))
                 finish(True)
         state['step'] += 1
         return 1

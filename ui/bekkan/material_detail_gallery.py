@@ -5,7 +5,8 @@ import bpy
 import bpy.utils.previews
 from bpy.app.handlers import persistent
 
-from ...core.material_detail import root_material, endpoint, original_images, scan_assets
+from ...core.material_detail import (root_material, endpoint, original_images, scan_assets,
+                                   image_visible, current_candidate, _normal_images)
 
 _state = {'previews': None, 'items': {}, 'failed': set(), 'values': {}, 'keys': {}}
 
@@ -69,18 +70,22 @@ def _value(key):
     return _state['values'][key]
 
 
-def _file_images():
-    return [image for image in bpy.data.images if image.source in {'FILE', 'GENERATED'}]
+def _file_images(settings):
+    # 名称筛选只读元数据，必须在 icon()/像素复制之前完成。
+    return [image for image in bpy.data.images if image.source in {'FILE', 'GENERATED'}
+            and image_visible(settings, image.name)]
 
 
 def selected_image(material):
     settings = material.material_detail_visn
     if settings.image_source == 'ASSET':
         return None
-    if settings.image_a and not settings.borrow_a:
-        return settings.image_a
+    candidate = current_candidate(settings)
+    if candidate:
+        return candidate
     try:
-        images = original_images(endpoint(material, settings))
+        socket = endpoint(material, settings)
+        images = _normal_images(socket) if settings.channel == 'NORMAL' else original_images(socket)
         return images[0] if len(images) == 1 else None
     except ValueError:
         return None
@@ -89,13 +94,15 @@ def selected_image(material):
 def _items(material, _context):
     settings = material.material_detail_visn
     if settings.image_source == 'CURRENT':
-        original = selected_image(material) if settings.borrow_a or settings.image_a is None else None
+        original = selected_image(material) if current_candidate(settings) is None else None
         options = [('file_' + str(image.session_uid), image.name, image.filepath, icon(image),
-                    _value('file_' + str(image.session_uid))) for image in _file_images()]
-        options.insert(0, ('ORIGINAL', '原图', '借用当前通道的原图占位；不额外选择图片', icon(original), 0))
+                    _value('file_' + str(image.session_uid))) for image in _file_images(settings)]
+        original_icon = icon(original) if original and image_visible(settings, original.name) else 0
+        options.insert(0, ('ORIGINAL', '原图', '借用当前通道的原图占位；不读取筛选以外的缩略图', original_icon, 0))
     else:
         options = [('asset_' + str(i), Path(entry.path).name, entry.path, _file_icon(entry.path),
-                    _value('asset:' + entry.path)) for i, entry in enumerate(settings.asset_files)]
+                    _value('asset:' + entry.path)) for i, entry in enumerate(settings.asset_files)
+                   if image_visible(settings, Path(entry.path).name)]
         options.insert(0, ('NONE', '选择图片', '从资产目录选择图片，添加时才载入', 0, 0))
     signature = tuple(options)
     # Blender 的动态枚举必须保留字符串引用，避免选择器仍持有已释放的临时字符串。
@@ -108,8 +115,10 @@ def _items(material, _context):
 def _get(material):
     settings = material.material_detail_visn
     if settings.image_source == 'CURRENT':
-        return _value('file_' + str(settings.image_a.session_uid)) if settings.image_a and not settings.borrow_a else 0
-    return _value('asset:' + settings.asset_path) if settings.asset_path else 0
+        candidate = current_candidate(settings)
+        return _value('file_' + str(candidate.session_uid)) if candidate else 0
+    return _value('asset:' + settings.asset_path) if settings.asset_path and image_visible(
+        settings, Path(settings.asset_path).name) else 0
 
 
 def _set(material, value):
@@ -149,7 +158,7 @@ class WM_OT_detail_refresh_previews_visn(bpy.types.Operator):
                 self.report({'WARNING'}, material.material_detail_visn.library_error)
             context.area.tag_redraw()
             return {'FINISHED'}
-        for image in _file_images():
+        for image in _file_images(material.material_detail_visn):
             key = str(image.session_uid)
             icon(image)
             if key in _collection() and _collection()[key].image_size[0] > 0:
@@ -185,21 +194,41 @@ def draw(layout, context, material):
     if settings.image_source == 'ASSET':
         layout.prop(settings, 'library_root', text='')
     row = layout.row(align=True)
-    row.template_icon_view(material, 'detail_gallery_visn', show_labels=True, scale=4, scale_popup=6)
-    row.operator('wm.detail_refresh_previews_visn', text='', icon='FILE_REFRESH')
+    row.template_icon_view(material, 'detail_gallery_visn', show_labels=False, scale=9, scale_popup=6)
+    controls = row.column(align=True)
+    controls.operator('wm.detail_refresh_previews_visn', text='', icon='FILE_REFRESH')
+    controls.popover(panel='BEKKAN_PT_material_detail_settings', text='', icon='PREFERENCES')
     image = selected_image(material)
     path = settings.asset_path if settings.image_source == 'ASSET' else ''
-    icon_id = _file_icon(path) if path else icon(image)
-    if icon_id:
-        layout.template_icon(icon_value=icon_id, scale=9)
     if image or path:
         layout.label(text=image.name if image else Path(path).name)
 
 
+class BEKKAN_PT_material_detail_settings(bpy.types.Panel):
+    bl_label = '材质细化设置'
+    bl_space_type = 'NODE_EDITOR'
+    bl_region_type = 'HEADER'
+    bl_ui_units_x = 18
+
+    @classmethod
+    def poll(cls, context):
+        return root_material(context) is not None
+
+    def draw(self, context):
+        settings = root_material(context).material_detail_visn
+        self.layout.prop(settings, 'use_image_prefix')
+        row = self.layout.row()
+        row.enabled = settings.use_image_prefix
+        row.prop(settings, 'image_prefix')
+        self.layout.prop(settings, 'normal_asset_file')
+
+
 def register():
     bpy.types.Material.detail_gallery_visn = bpy.props.EnumProperty(
-        name='候选贴图', items=_items, get=_get, set=_set)
+        name='候选贴图', description='点击大图选择贴图；右侧设置可调整图片名称前缀筛选',
+        items=_items, get=_get, set=_set)
     bpy.utils.register_class(WM_OT_detail_refresh_previews_visn)
+    bpy.utils.register_class(BEKKAN_PT_material_detail_settings)
     if _on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_load)
 
@@ -207,6 +236,7 @@ def register():
 def unregister():
     if _on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load)
+    bpy.utils.unregister_class(BEKKAN_PT_material_detail_settings)
     bpy.utils.unregister_class(WM_OT_detail_refresh_previews_visn)
     del bpy.types.Material.detail_gallery_visn
     clear()

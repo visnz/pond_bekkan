@@ -83,11 +83,17 @@ def _normalize(config):
         if (node, socket) in endpoints:
             raise StagingError("Duplicate channel insertion point")
         endpoints.add((node, socket))
-        if source.get("data_type", "RGBA") != "RGBA":
+        normal_group = source.get("normal_group")
+        data_type = source.get("data_type", "RGBA")
+        if data_type != "RGBA" and not (data_type == "VECTOR" and isinstance(normal_group, str) and normal_group):
             raise StagingError("Only encoded RGB staging is implemented; VECTOR normals are not supported")
         name = str(source.get("channel", source.get("label", socket)))
         channel = {"channel": name, "label": str(source.get("label", name)),
-                   "target_node": node, "target_socket": socket, "data_type": "RGBA", "layers": []}
+                   "target_node": node, "target_socket": socket, "data_type": data_type, "layers": []}
+        if normal_group:
+            if data_type != "VECTOR":
+                raise StagingError("A normal blend group requires a VECTOR channel")
+            channel["normal_group"] = normal_group
         if source.get("origin") is not None:
             origin = source["origin"]
             if not isinstance(origin, (list, tuple)) or len(origin) != 2:
@@ -118,6 +124,10 @@ def _normalize(config):
                      "rotation": _triple(layer_source.get("rotation"), [0, 0, 0], "rotation"),
                      "location": _triple(layer_source.get("location"), [0, 0, 0], "location")}
             layer["empty_image" if empty_image else "image_name"] = True if empty_image else image_name
+            if 'coordinates' in layer_source:
+                if layer_source['coordinates'] not in {'UV', 'TEXCOORD_UV', 'OBJECT', 'GENERATED'}:
+                    raise StagingError('Unsupported coordinate source')
+                layer['coordinates'] = layer_source['coordinates']
             if layer["scale"][0] == 0 or layer["scale"][1] == 0:
                 raise StagingError("UV scale must not collapse an axis")
             channel["layers"].append(layer)
@@ -179,18 +189,37 @@ def _manifest(tree, op):
     return data
 
 
+def normal_group_sockets(group):
+    """Validate the inspected user asset's public vector/strength interface."""
+    expected = {('INPUT', '法线 A'): 'NodeSocketVector', ('INPUT', '法线 B'): 'NodeSocketVector',
+                ('INPUT', 'A 强度'): 'NodeSocketFloat', ('INPUT', 'B 强度'): 'NodeSocketFloat',
+                ('OUTPUT', 'Normal'): 'NodeSocketVector'}
+    if group is None or group.bl_idname != 'ShaderNodeTree':
+        raise StagingError('法线叠加资产不是可用的 Shader 节点组')
+    sockets = {(item.in_out, item.name): item for item in group.interface.items_tree if item.item_type == 'SOCKET'}
+    if any(key not in sockets or sockets[key].socket_type != kind for key, kind in expected.items()):
+        raise StagingError('法线叠加资产需要法线 A/B、A/B 强度以及 Normal 向量输出')
+    return {key: sockets[key].identifier for key in expected}
+
+
 def _target(tree, channel):
     node = tree.nodes.get(channel["target_node"])
     socket = node.inputs.get(channel["target_socket"]) if node else None
     if socket is None:
         raise StagingError("Explicit target input was not found")
-    if socket.type not in {"RGBA", "VALUE"} or getattr(socket, "is_multi_input", False):
+    vector_normal = bool(channel.get("normal_group"))
+    if socket.type not in ({"VECTOR"} if vector_normal else {"RGBA", "VALUE"}) or getattr(socket, "is_multi_input", False):
         raise StagingError("Only RGB or scalar targets receiving an existing RGB signal are supported")
     if not getattr(socket, "enabled", True):
         raise StagingError("Target input is not enabled")
     if len(socket.links) > 1:
         raise StagingError("Target has multiple incoming links")
     is_normal = channel["channel"].casefold() == "normal" or node.type == "NORMAL_MAP"
+    if vector_normal:
+        if not is_normal or not socket.is_linked or socket.links[0].from_socket.type != 'VECTOR':
+            raise StagingError('法线叠加需要已有 Normal Map 或 Bump 的向量输出')
+        normal_group_sockets(bpy.data.node_groups.get(channel['normal_group']))
+        return socket, True
     if is_normal and (node.type != "NORMAL_MAP" or socket.identifier != "Color"):
         raise StagingError("Normal staging must target the existing Normal Map Color input before decoding")
     return socket, is_normal
@@ -234,7 +263,7 @@ def _preflight(mat, config):
             skipped.append({"index": index, "channel": channel["channel"], "reason": reason})
             continue
         source = target.links[0].from_socket if target.is_linked else None
-        allowed = {"RGBA", "VALUE"} if allow_untextured else {"RGBA"}
+        allowed = {"VECTOR"} if channel.get('normal_group') else {"RGBA", "VALUE"} if allow_untextured else {"RGBA"}
         if source is not None and source.type not in allowed:
             raise StagingError("This RGB route requires an original RGBA source; scalar/vector conversions would change the signal")
         if not channel["layers"]:
@@ -252,6 +281,8 @@ def _preflight(mat, config):
                         and not os.path.isfile(bpy.path.abspath(image.filepath, library=image.library))):
                     raise StagingError("Candidate image file is missing")
             for obj in objects:
+                if layer.get('coordinates', 'UV') != 'UV' and not is_normal:
+                    continue
                 if obj.type != "MESH" or obj.data.uv_layers.get(layer["uv_map"]) is None:
                     raise StagingError("A material user has no supported mesh UV map: " + layer["uv_map"])
             if is_normal and (any(abs(v) > 1e-9 for v in layer["rotation"])
@@ -260,7 +291,9 @@ def _preflight(mat, config):
                 raise StagingError("Normal candidates require positive uniform XY scale and zero rotation; rotations/mirrors need tangent-direction correction")
         staged.append({"index": index, "channel": channel["channel"],
                        "target": _ref(target, False), "source": _ref(source, True) if source else None,
-                       "layer_count": len(channel["layers"]), "normal_encoded_rgb": is_normal})
+                       "layer_count": len(channel["layers"]), "normal_encoded_rgb": is_normal and not channel.get('normal_group')})
+        if channel.get('normal_group'):
+            staged[-1]['normal_vector'] = True
         if source is None:
             staged[-1]["default"] = (float(target.default_value) if target.type == "VALUE"
                                       else list(target.default_value))
@@ -285,7 +318,7 @@ def plan_channel_staging(material, config):
     return {"status": "planned" if channels else "nothing_to_stage", "material": mat.name,
             "operation_id": op, "channels": channels, "skipped": skipped,
             "objects": [o.name for o in _objects(mat)],
-            "new_node_count": sum(c["layer_count"] * 5 for c in channels),
+            "new_node_count": sum(c["layer_count"] * (6 if c.get('normal_vector') else 5) for c in channels),
             "default": {"mode": "MIX", "factor": 0.0, "A": "original", "B": "candidate"}}
 
 
@@ -304,29 +337,48 @@ def _build_layer(tree, op, channel_index, layer_index, channel, layer, image, or
     frame.location = origin
     frame.use_custom_color = True
     frame.color = (0.18, 0.23, 0.28)
-    uv = _new(tree, "ShaderNodeUVMap", op, prefix + "uv")
+    coordinates = layer.get('coordinates', 'UV')
+    uv = _new(tree, 'ShaderNodeUVMap' if coordinates == 'UV' else 'ShaderNodeTexCoord', op, prefix + 'uv')
     mapping = _new(tree, "ShaderNodeMapping", op, prefix + "mapping")
     texture = _new(tree, "ShaderNodeTexImage", op, prefix + "image")
-    mix = _new(tree, "ShaderNodeMixRGB", op, prefix + "mix")
+    vector_normal = bool(channel.get('normal_group'))
+    mix = _new(tree, 'ShaderNodeGroup' if vector_normal else 'ShaderNodeMixRGB', op, prefix + 'mix')
     for node in (uv, mapping, texture, mix):
         node.parent = frame
     uv.location, mapping.location = (0, -250), (190, -250)
     texture.location, mix.location = (410, -250), (710, 0)
     uv.width, mapping.width, texture.width, mix.width = 160, 190, 250, 210
-    uv.uv_map = layer["uv_map"]
-    uv.label = "UV | " + layer["uv_map"]
+    if coordinates == 'UV':
+        uv.uv_map = layer['uv_map']
+    uv.label = 'UV | ' + layer['uv_map'] if coordinates == 'UV' else 'Texture Coordinate'
+    coordinate_socket = uv.outputs[{'UV':'UV', 'TEXCOORD_UV':'UV', 'OBJECT':'Object', 'GENERATED':'Generated'}[coordinates]]
     mapping.label = "候选贴图尺度 / 方向"
     for socket, key in (("Scale", "scale"), ("Rotation", "rotation"), ("Location", "location")):
         mapping.inputs[socket].default_value = layer[key]
     texture.image = image
     texture.extension = "REPEAT"
     texture.label = layer["label"] + " | 候选，默认不贡献"
+    if vector_normal:
+        mix.node_tree = bpy.data.node_groups[channel['normal_group']]
+        mix.label, frame.label = '法线叠加', channel['label'] + ' · 细化层'
+        mix.location = (950, 0)
+        decode = _new(tree, 'ShaderNodeNormalMap', op, prefix + 'normal_map')
+        decode.parent, decode.location, decode.width = frame, (710, -250), 190
+        decode.space, decode.uv_map = 'TANGENT', layer['uv_map']
+        decode.inputs['Strength'].default_value = 1.0
+        mix.inputs['A 强度'].default_value = 1.0
+        mix.inputs['B 强度'].default_value = 0.0
+        tree.links.new(coordinate_socket, mapping.inputs['Vector'])
+        tree.links.new(mapping.outputs['Vector'], texture.inputs['Vector'])
+        tree.links.new(texture.outputs['Color'], decode.inputs['Color'])
+        tree.links.new(decode.outputs['Normal'], mix.inputs['法线 B'])
+        return mix
     mix.blend_type = "MIX"
     mix.use_clamp = False
     mix.use_alpha = False
     mix.inputs[0].default_value = 0.0
     mix.label = "%s %02d | 0=原图，调高引入候选" % (channel["label"], layer_index + 1)
-    tree.links.new(uv.outputs["UV"], mapping.inputs["Vector"])
+    tree.links.new(coordinate_socket, mapping.inputs['Vector'])
     tree.links.new(mapping.outputs["Vector"], texture.inputs["Vector"])
     tree.links.new(texture.outputs["Color"], mix.inputs[2])
     return mix
@@ -357,12 +409,14 @@ def _restore_channel(tree, entry):
 
 
 def _connect_channel(tree, op, entry, mixes):
+    vector_normal = entry.get('normal_vector', False)
+    original_input = lambda mix: mix.inputs['法线 A'] if vector_normal else mix.inputs[1]
     if entry["source"] is None:
         _set_default(mixes[0].inputs[1], entry["default"])
     else:
-        tree.links.new(_resolve(tree, entry["source"], True), mixes[0].inputs[1])
+        tree.links.new(_resolve(tree, entry["source"], True), original_input(mixes[0]))
     for previous, following in zip(mixes, mixes[1:]):
-        tree.links.new(previous.outputs[0], following.inputs[1])
+        tree.links.new(previous.outputs[0], original_input(following))
     tree.links.new(mixes[-1].outputs[0], _resolve(tree, entry["target"], False))
 
 
@@ -440,6 +494,18 @@ def verify_channel_staging(material, operation_id, require_neutral=False):
             factor = float(n.inputs[0].default_value)
             mixes.append({"role": n.get(ROLE), "factor": factor, "mode": n.blend_type,
                           "neutral": factor == 0.0 and not n.use_clamp})
+        elif n.type == 'GROUP' and str(n.get(ROLE, '')).endswith('_mix'):
+            try:
+                ci = int(n[ROLE].split('_')[1])
+                expected = manifest['config']['channels'][ci].get('normal_group')
+                if not expected or n.node_tree != bpy.data.node_groups.get(expected):
+                    raise StagingError('法线叠加节点组引用发生变化')
+                normal_group_sockets(n.node_tree)
+                strength_a, strength_b = (float(n.inputs[name].default_value) for name in ('A 强度', 'B 强度'))
+                mixes.append({'role':n[ROLE], 'factor':strength_b, 'mode':'NORMAL_GROUP',
+                              'neutral':strength_a == 1.0 and strength_b == 0.0})
+            except (ValueError, KeyError, TypeError) as error:
+                conflicts.append(str(error))
         elif n.type == "TEX_IMAGE" and n.image is None and n.get(ROLE) not in empty_roles:
             conflicts.append("A candidate texture has no image")
     neutral = bool(mixes) and all(n["neutral"] for n in mixes)

@@ -6,12 +6,14 @@ import uuid
 import bpy
 
 from .material_detail_lib import color, channels
+from . import material_detail_normal_asset as normal_asset
+from . import material_detail_layout as detail_layout
 from .shader_tools import current_material_tree
 from .material_detail_assets import catalog as asset_catalog, IMAGE_EXTENSIONS
 
 CHANNELS = (
-    ('COLOR', '颜色', ''), ('ROUGHNESS', '粗糙度', ''), ('METALLIC', '金属度', ''),
-    ('SPECULAR', 'Specular', ''), ('NORMAL', '法线', ''),
+    ('COLOR', 'Base Color 颜色', ''), ('ROUGHNESS', 'Roughness 粗糙度', ''), ('METALLIC', 'Metallic 金属度', ''),
+    ('SPECULAR', 'Specular 高光', ''), ('NORMAL', 'Normal 法线', ''),
 )
 _SOCKETS = {'COLOR': 'Base Color', 'ROUGHNESS': 'Roughness', 'METALLIC': 'Metallic',
             'SPECULAR': 'Specular IOR Level'}
@@ -33,7 +35,7 @@ def scan_assets(settings):
     if not settings.library_root:
         return
     try:
-        result = asset_catalog(bpy.path.abspath(settings.library_root))
+        result = asset_catalog(bpy.path.abspath(settings.library_root), image_prefix(settings))
         for item in result['images']:
             entry = settings.asset_files.add()
             entry.name, entry.path = item['relative_path'], item['path']
@@ -48,11 +50,34 @@ def _library_changed(settings, _context):
     scan_assets(settings)
 
 
+def image_prefix(settings):
+    return settings.image_prefix if settings.use_image_prefix else ''
+
+
+def image_visible(settings, name):
+    return name.casefold().startswith(image_prefix(settings).casefold())
+
+
+def current_candidate(settings):
+    candidate = settings.image_a
+    return candidate if candidate and not settings.borrow_a and image_visible(settings, candidate.name) else None
+
+
+def _filter_changed(settings, context):
+    scan_assets(settings)
+    if settings.image_a and not image_visible(settings, settings.image_a.name):
+        settings.image_a, settings.borrow_a = None, True
+    if getattr(context, 'area', None):
+        context.area.tag_redraw()
+
+
 class MaterialDetailSettingsVisn(bpy.types.PropertyGroup):
     channel: bpy.props.EnumProperty(name='通道', items=CHANNELS, default='COLOR',
         description='新增层接入此通道；每次一层，强度和模式在节点中调节')
     # 保留旧文件字段以便读取；当前操作只按实际单选 BSDF 和原信号解析，不再使用这些覆盖项。
     target_node: bpy.props.StringProperty(options={'HIDDEN'})
+    target_uuid: bpy.props.StringProperty(options={'HIDDEN'})
+    remembered_target: bpy.props.StringProperty(options={'HIDDEN'})
     normal_node: bpy.props.StringProperty(options={'HIDDEN'})
     count: bpy.props.IntProperty(default=1, min=1, max=2, options={'HIDDEN'})
     image_a: bpy.props.PointerProperty(name='图片 1', type=bpy.types.Image)
@@ -74,7 +99,13 @@ class MaterialDetailSettingsVisn(bpy.types.PropertyGroup):
     asset_path: bpy.props.StringProperty(options={'HIDDEN'})
     asset_json_files: bpy.props.StringProperty(default='[]', options={'HIDDEN'})
     library_error: bpy.props.StringProperty(options={'HIDDEN'})
-    focus_unit: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+    normal_asset_file: bpy.props.StringProperty(name='法线节点库', subtype='FILE_PATH',
+        options={'PATH_SUPPORTS_BLEND_RELATIVE'},
+        description='可留空：优先复用当前文件的法线叠加组，再从已注册资产库追加；也可指定资产库blend文件')
+    use_image_prefix: bpy.props.BoolProperty(name='按名称前缀筛选', default=True, update=_filter_changed,
+        description='只浏览匹配前缀的图片，先筛选再读取缩略图；不改已添加的节点，原图占位仍可使用')
+    image_prefix: bpy.props.StringProperty(name='前缀', default='00_detail_', update=_filter_changed,
+        description='当前文件按图片名称筛选，资产库按文件名筛选，不区分大小写；清空可显示全部')
 
 
 def root_material(context):
@@ -105,31 +136,65 @@ def _upstream(socket):
     return visited
 
 
-def original_images(socket):
+def _original_nodes(socket):
     """跳过已有细化Mix的候选B，沿A追溯真正的原通道图。"""
     pending = [link.from_node for link in socket.links]
-    visited, images = set(), []
+    visited = set()
     while pending:
         node = pending.pop()
         if node in visited:
             continue
         visited.add(node)
-        if node.type == 'TEX_IMAGE' and node.image and node.image not in images:
-            images.append(node.image)
+        yield node
         if node.type == 'GROUP':
+            if node.inputs.get('法线 A') and node.inputs.get('法线 B'):
+                pending.extend(link.from_node for link in node.inputs['法线 A'].links)
             continue
         inputs = [node.inputs[1]] if node.type == 'MIX_RGB' and any(
             node.get(library.OWNER) for library in LIBRARIES.values()) else node.inputs
         pending.extend(link.from_node for inp in inputs for link in inp.links)
+
+
+def original_images(socket):
+    images = []
+    for node in _original_nodes(socket):
+        if node.type == 'TEX_IMAGE' and node.image and node.image not in images:
+            images.append(node.image)
     return images
 
 
 def shader_target(material, settings=None):
     tree = material.node_tree
-    selected = [node for node in tree.nodes if node.select]
-    if len(selected) != 1 or not selected[0].type.startswith('BSDF_'):
-        raise ValueError('请只选中一个 BSDF 节点，不能同时选择其他节点')
-    return selected[0]
+    settings = material.material_detail_visn
+    shaders = [node for node in tree.nodes if node.type.startswith('BSDF_') and not node.mute]
+    if not shaders:
+        raise ValueError('当前没有未 Mute 的 BSDF，请先启用一个 BSDF')
+    if len(shaders) == 1:
+        return shaders[0]
+    # 只数选中的未Mute BSDF；其他节点或静音BSDF一起选中不会造成目标歧义。
+    selected = [node for node in shaders if node.select]
+    if len(selected) == 1:
+        return selected[0]
+    if len(selected) > 1:
+        raise ValueError('选中了多个 BSDF，请只选中一个以确定目标')
+    remembered = [node for node in shaders if settings.target_uuid
+                  and node.get('_visn_detail_target_uuid') == settings.target_uuid]
+    if len(remembered) == 1:
+        return remembered[0]
+    if len(remembered) > 1:
+        named = [node for node in remembered if node.name == settings.remembered_target]
+        if len(named) == 1:
+            return named[0]
+    raise ValueError('当前有多个未 Mute 的 BSDF，请先选中一个；添加成功后会记住目标')
+
+
+def _remember_target(material, node):
+    token = node.get('_visn_detail_target_uuid')
+    if not isinstance(token, str) or not token or sum(other.get('_visn_detail_target_uuid') == token for other in material.node_tree.nodes) != 1:
+        token = uuid.uuid4().hex
+        node['_visn_detail_target_uuid'] = token
+    settings = material.material_detail_visn
+    settings.target_uuid, settings.remembered_target = token, node.name
 
 
 def endpoint(material, settings):
@@ -142,11 +207,22 @@ def endpoint(material, settings):
             raise ValueError('选中的 BSDF 没有此通道输入')
         return socket
     normal_input = shader.inputs.get('Normal')
-    normals = [node for node in _upstream(normal_input) if node.type == 'NORMAL_MAP'] if normal_input else []
-    if len(normals) != 1:
-        raise ValueError('所选 BSDF 的法线链需要恰好一个 Normal Map，才能自动接入')
-    normal = normals[0]
-    return normal.inputs['Color']
+    if (normal_input is None or not normal_input.is_linked
+            or normal_input.links[0].from_socket.type != 'VECTOR'
+            or not any(node.type in {'NORMAL_MAP', 'BUMP'} for node in _original_nodes(normal_input))):
+        raise ValueError('目标 BSDF 的 Normal 需要先接入 Normal Map 或 Bump')
+    return normal_input
+
+
+def _normal_images(socket):
+    # 只借用经过Normal Map解码的原图；Bump的Height图不能当作切线法线图解码。
+    images = []
+    for node in _original_nodes(socket):
+        if node.type == 'NORMAL_MAP':
+            for image in original_images(node.inputs['Color']):
+                if image not in images:
+                    images.append(image)
+    return images
 
 
 def operations(material):
@@ -184,49 +260,48 @@ def operations(material):
 
 
 def _existing(material, socket):
-    for operation in operations(material):
-        if any(ref['node'] == socket.node.name and ref['socket'] == socket.identifier
-               for ref in operation['targets']):
-            if operation['error']:
-                raise ValueError(operation['error'])
-            return operation
+    candidates = operations(material)
+    # 先认当前实际输入；手调过的旧层记录可能仍指向BSDF，不能抢占新层。
+    for operation in candidates:
         library = LIBRARIES[operation['kind']]
         if any(link.from_node.get(library.OWNER) == operation['id'] for link in socket.links):
             if operation['error']:
                 raise ValueError(operation['error'])
             return operation
+    for operation in candidates:
+        if any(ref['node'] == socket.node.name and ref['socket'] == socket.identifier
+               for ref in operation['targets']):
+            return operation
     return None
 
 
-def _default_uv(material, socket=None):
+def _default_uv(material, socket=None, required=True):
     # 优先继承原通道明确使用的 UV；否则自动使用使用者共有的渲染 UV 名称。
     meshes = [obj.data for obj in material_users(material) if obj.type == 'MESH']
-    explicit = {node.uv_map for node in _upstream(socket) if node.type == 'UVMAP' and node.uv_map} if socket else set()
+    explicit = {node.uv_map for node in _original_nodes(socket) if node.type == 'UVMAP' and node.uv_map} if socket else set()
     if len(explicit) == 1:
         return explicit.pop()
     if len(explicit) > 1:
-        raise ValueError('原通道混用了多个 UV，无法自动确定细化 UV')
+        if required:
+            raise ValueError('原通道混用了多个 UV，无法自动确定细化 UV')
+        return 'UVMap'
     if meshes:
         common = set.intersection(*(set(mesh.uv_layers.keys()) for mesh in meshes))
         if not common:
-            raise ValueError('材质使用者没有共有 UV，请先整理模型 UV')
+            if required:
+                raise ValueError('法线解码需要材质使用者共有的 UV，请先整理模型 UV')
+            return 'UVMap'
         render_uv = next((uv.name for uv in meshes[0].uv_layers if uv.active_render), None)
         return render_uv if render_uv in common else sorted(common)[0]
     return 'UVMap'
 
 
-def _origin(tree):
-    # 保留旧节点及其框架；新结构放在整个旧图下方，避免节点重叠。
-    coordinates = []
-    for node in tree.nodes:
-        point = node.location.copy()
-        parent = node.parent
-        while parent:
-            point += parent.location
-            parent = parent.parent
-        coordinates.append((point.x, point.y - max(node.dimensions.y, 800)))
-    return [min((p[0] for p in coordinates), default=0),
-            min((p[1] for p in coordinates), default=0) - 250]
+def _node_rect(node):
+    return detail_layout.rect(node)
+
+
+def _origin(tree, socket, shader, vector_normal=False):
+    return detail_layout.plan(tree, socket, shader, vector_normal)['origin']
 
 
 def request(material, operation_id=None, image=None, image_path=None, channel=None):
@@ -248,7 +323,10 @@ def request(material, operation_id=None, image=None, image_path=None, channel=No
                 raise ValueError(existing['error'])
             config = existing['manifest']['config']
             targets = [config] if existing['kind'] == 'COLOR' else config['channels']
-            if not any(item['target_node'] == socket.node.name and item['target_socket'] == socket.identifier for item in targets):
+            legacy_normal = channel_name == 'NORMAL' and any(
+                item['target_socket'] == 'Color' and item['target_node'] in {
+                    node.name for node in _original_nodes(socket) if node.type == 'NORMAL_MAP'} for item in targets)
+            if not legacy_normal and not any(item['target_node'] == socket.node.name and item['target_socket'] == socket.identifier for item in targets):
                 raise ValueError('此操作ID属于其他输入')
             return existing['kind'], config, socket
     kind = 'COLOR' if channel_name == 'COLOR' else 'DATA'
@@ -258,16 +336,16 @@ def request(material, operation_id=None, image=None, image_path=None, channel=No
     channel = {'channel': 'Normal' if channel_name == 'NORMAL' else _SOCKETS[channel_name],
                'label': dict((key, label) for key, label, _ in CHANNELS)[channel_name],
                'target_node': socket.node.name, 'target_socket': socket.identifier,
-               'origin': _origin(material.node_tree), 'layers': []}
-    images = original_images(socket)
+               'origin': _origin(material.node_tree, socket, shader_target(material), channel_name == 'NORMAL'), 'layers': []}
+    images = _normal_images(socket) if channel_name == 'NORMAL' else original_images(socket)
     candidate, path = image, image_path
     if candidate is None and path is None:
         if settings.image_source == 'ASSET':
             path = settings.asset_path
-            if not path:
+            if not path or not image_visible(settings, Path(path).name):
                 raise ValueError(settings.library_error or '请先选择资产图片')
-        elif settings.image_a and not settings.borrow_a:
-            candidate = settings.image_a
+        else:
+            candidate = current_candidate(settings)
     borrow = candidate is None and not path
     if borrow:
         if len(images) > 1:
@@ -279,9 +357,7 @@ def request(material, operation_id=None, image=None, image_path=None, channel=No
             raise ValueError('资产图片不存在或格式不支持')
     elif candidate is not None and not isinstance(candidate, bpy.types.Image):
         raise ValueError('请选择有效图片')
-    if kind == 'DATA' and candidate and candidate.colorspace_settings.name != 'Non-Color':
-        raise ValueError(f'{candidate.name} 需要 Non-Color')
-    layer = {'uv_map': _default_uv(material, socket),
+    layer = {'uv_map': _default_uv(material, socket, required=channel_name == 'NORMAL'), 'coordinates':'TEXCOORD_UV',
              'label': channel['label'] + (' · 原图占位' if borrow and candidate else ' · 待调'),
              'scale': [1, 1, 1], 'rotation': [0, 0, 0]}
     if path:
@@ -298,6 +374,10 @@ def request(material, operation_id=None, image=None, image_path=None, channel=No
         config.update({key: channel[key] for key in ('target_node', 'target_socket', 'origin', 'layers')})
     else:
         config.update(channels=[channel], skip_without_image=True, allow_untextured=True)
+        if channel_name == 'NORMAL':
+            asset = normal_asset.resolve(settings)
+            channel.update(data_type='VECTOR', normal_group=asset['group'])
+            config['normal_asset'] = asset
     return kind, config, socket
 
 
@@ -366,11 +446,21 @@ def plan(material, operation_id=None, image=None, image_path=None, channel=None)
         if any(curve.data_path.startswith(path) for curve in _animation_curves(material.node_tree)):
             raise ValueError('原输入常数有动画或驱动，请使用明确的已连接信号作为起点')
     library = LIBRARIES[kind]
-    deferred = kind == 'DATA' and any(layer.get('image_path') for item in config['channels'] for layer in item['layers'])
+    vector_normal = kind == 'DATA' and any(item.get('normal_group') for item in config['channels'])
+    needs_group_load = bool(config.get('normal_asset', {}).get('path'))
+    layers = config['layers'] if kind == 'COLOR' else [layer for item in config['channels'] for layer in item['layers']]
+    needs_image_load = any(layer.get('image_path') for layer in layers)
+    needs_colorspace = any(bpy.data.images.get(layer.get('image_name', '')) is not None
+        and bpy.data.images[layer['image_name']].colorspace_settings.name != 'Non-Color' for layer in layers)
+    # 已有ID重试只检查结构，不重新改写用户后来调整过的图片。
+    existing = any(op['id'] == config['operation_id'] for op in operations(material))
+    deferred = not existing and (needs_group_load or needs_image_load or needs_colorspace)
     if deferred:
         # 文件像素/色彩解释在真正添加前载入并由运行库再次完整校验；计划阶段不建Image。
-        return kind, config, {'status': 'planned', 'material': material.name, 'requires_image_load': True,
-            'operation_id': config['operation_id'], 'new_node_count': 6 + int(not socket.is_linked),
+        return kind, config, {'status': 'planned', 'material': material.name,
+            'requires_image_load': bool(needs_image_load), 'requires_group_load': needs_group_load,
+            'requires_colorspace_change': needs_colorspace,
+            'operation_id': config['operation_id'], 'new_node_count': 6 + int(vector_normal) + int(not socket.is_linked),
             'target': color._socket_ref(socket, False)}
     result = library.plan_layers(material, config) if kind == 'COLOR' else library.plan_channel_staging(material, config)
     if result['status'] == 'planned':
@@ -407,7 +497,7 @@ def _entries(record):
 def _load_asset(path, as_data):
     resolved = Path(bpy.path.abspath(str(path))).resolve()
     for image in bpy.data.images:
-        if image.source == 'FILE' and image.filepath and (image.colorspace_settings.name == 'Non-Color') == as_data:
+        if image.source == 'FILE' and image.filepath:
             if Path(bpy.path.abspath(image.filepath, library=image.library)).resolve() == resolved:
                 if min(image.size) <= 0:
                     raise ValueError('资产图片没有可读取像素')
@@ -445,7 +535,7 @@ def _add_scale_controls(material, kind, operation_id):
             value.name = 'Detail / ' + value[library.ROLE]
             value.label = '统一缩放 XYZ'
             value.parent = mapping.parent
-            value.location = (mapping.location.x - 190, mapping.location.y - 200)
+            value.location = (mapping.location.x - 190, mapping.location.y - 360)
             value.width = 160
             value.outputs[0].default_value = scale[0]
             tree.links.new(value.outputs[0], mapping.inputs['Scale'])
@@ -491,26 +581,44 @@ def apply(material, operation_id=None, image=None, image_path=None, channel=None
     shader = shader_target(material, material.material_detail_visn)
     kind, config, result = plan(material, operation_id, image, image_path, channel)
     created_image = None
+    created_groups = []
+    old_colorspaces = {}
     previous = None
     previous_json = None
     library = LIBRARIES[kind]
+    old_positions = {node: tuple(node.location) for node in material.node_tree.nodes}
     if result['status'] not in {'already_applied', 'nothing_to_stage'}:
         from types import SimpleNamespace
         target = endpoint(material, SimpleNamespace(channel=channel or material.material_detail_visn.channel))
         target_ref = color._socket_ref(target, False)
+        layout = detail_layout.plan(material.node_tree, target, shader,
+            kind == 'DATA' and any(item.get('normal_group') for item in config['channels']))
         previous = _existing(material, target)
         if previous:
-            checked = verify(material, previous['kind'], previous['id'])
-            if not checked['valid']:
-                raise ValueError('已有细化层连线发生变化，请先处理：' + '; '.join(checked['conflicts']))
+            if previous['error']:
+                raise ValueError(previous['error'])
+            if not verify(material, previous['kind'], previous['id'])['valid']:
+                # 新增只插入当前输入，允许旧层里手加Gamma等节点。
+                # 不把手改结构重新认领，旧层的自动删除保护继续有效。
+                previous = None
+        if previous:
             previous_json = _manifest_frame(material, previous)[LIBRARIES[previous['kind']].MANIFEST]
         try:
+            if config.get('normal_asset'):
+                group, created_groups = normal_asset.load(config['normal_asset'])
+                config['channels'][0]['normal_group'] = group.name
             layers = config['layers'] if kind == 'COLOR' else [layer for item in config['channels'] for layer in item['layers']]
             path = next((layer.get('image_path') for layer in layers if layer.get('image_path')), None)
             if path:
-                candidate, created = _load_asset(path, kind != 'COLOR')
+                candidate, created = _load_asset(path, True)
                 created_image = candidate if created else None
                 kind, config, result = plan(material, config['operation_id'], candidate, channel=channel)
+            layers = config['layers'] if kind == 'COLOR' else [layer for item in config['channels'] for layer in item['layers']]
+            for layer in layers:
+                candidate = bpy.data.images.get(layer.get('image_name', ''))
+                if candidate and candidate.colorspace_settings.name != 'Non-Color':
+                    old_colorspaces[candidate] = candidate.colorspace_settings.name
+                    candidate.colorspace_settings.name = 'Non-Color'
             result = library.apply_layers(material, config) if kind == 'COLOR' else library.apply_channel_staging(material, config)
             if result['status'] == 'applied':
                 result['verification'] = _add_scale_controls(material, kind, config['operation_id'])
@@ -518,18 +626,21 @@ def apply(material, operation_id=None, image=None, image_path=None, channel=None
                 new_record['manifest']['anchor_target'] = target_ref
                 _write_record(material, new_record)
                 if previous:
-                    mix = next(node for node in material.node_tree.nodes
-                               if node.get(library.OWNER) == config['operation_id'] and node.type == 'MIX_RGB')
+                    mix = next(node for node in material.node_tree.nodes if node.get(library.OWNER) == config['operation_id']
+                               and str(node.get(library.ROLE, '')).endswith('_mix'))
+                    original_input = mix.inputs['法线 A'] if mix.type == 'GROUP' else mix.inputs[1]
                     changed = False
                     for entry in _entries(previous):
                         if entry['target'] == target_ref:
-                            entry['target'] = color._socket_ref(mix.inputs[1], False)
+                            entry['target'] = color._socket_ref(original_input, False)
                             changed = True
                     if not changed:
                         raise ValueError('无法确认上一层接入点')
                     _write_record(material, previous)
                     if not verify(material, previous['kind'], previous['id'])['valid']:
                         raise ValueError('上一层的连接记录更新失败')
+                detail_layout.apply(layout, [unit['frame'] for unit in layer_units(material)
+                    if unit['id'] == config['operation_id']])
         except Exception:
             # 新运行库阶段本身失败时由其回退；扩展/拼接阶段失败时只移除本次新层。
             if any(node.get(library.OWNER) == config['operation_id'] for node in material.node_tree.nodes):
@@ -539,19 +650,23 @@ def apply(material, operation_id=None, image=None, image_path=None, channel=None
                     library.remove_channel_staging(material, config['operation_id'])
             if previous_json is not None:
                 _manifest_frame(material, previous)[LIBRARIES[previous['kind']].MANIFEST] = previous_json
+            for changed_image, colorspace in old_colorspaces.items():
+                changed_image.colorspace_settings.name = colorspace
             if created_image is not None and created_image.users == 0:
                 bpy.data.images.remove(created_image)
+            normal_asset.discard(created_groups)
+            for node, position in old_positions.items():
+                node.location = position
             for node in material.node_tree.nodes:
                 node.select = node == shader
             material.node_tree.nodes.active = shader
             raise
-    # 添加后保持单选 BSDF，重复点击的目标不受新节点默认选择状态影响。
+    if result['status'] != 'nothing_to_stage':
+        _remember_target(material, shader)
+    # 添加后保持目标BSDF；之后即使选中别的节点，也能沿用记录继续添加。
     for node in material.node_tree.nodes:
         node.select = node == shader
     material.node_tree.nodes.active = shader
-    units = [unit for unit in layer_units(material) if unit['id'] == config['operation_id']]
-    if units:
-        material.material_detail_visn.focus_unit = units[-1]['key']
     return kind, config['operation_id'], result
 
 
@@ -620,37 +735,10 @@ def layer_units(material):
             continue
         for kind, library in LIBRARIES.items():
             operation_id, role = node.get(library.OWNER), node.get(library.ROLE)
-            if isinstance(operation_id, str) and isinstance(role, str):
-                result.append({'kind': kind, 'id': operation_id, 'frame': node,
-                               'key': kind + '|' + operation_id + '|' + role})
+            if isinstance(operation_id, str) and isinstance(role, str) and role.endswith('_frame'):
+                result.append({'kind': kind, 'id': operation_id, 'frame': node})
                 break
     return result
-
-
-def cycle_layer(context, material):
-    units = layer_units(material)
-    if not units:
-        raise ValueError('当前材质没有细化层')
-    keys = [unit['key'] for unit in units]
-    previous = material.material_detail_visn.focus_unit
-    index = (keys.index(previous) + 1) % len(units) if previous in keys else 0
-    unit = units[index]
-    frame = unit['frame']
-    selected = []
-    for node in material.node_tree.nodes:
-        parent = node
-        while parent and parent != frame:
-            parent = parent.parent
-        node.select = parent == frame
-        if node.select:
-            selected.append(node)
-    material.node_tree.nodes.active = next((node for node in selected if node.type == 'MIX_RGB'), frame)
-    if root_material(context) == material:
-        region = next(region for region in context.area.regions if region.type == 'WINDOW')
-        with context.temp_override(region=region):
-            bpy.ops.node.view_selected()
-    material.material_detail_visn.focus_unit = unit['key']
-    return unit
 
 
 def _resolve_material(context, uid='', tree_uid=''):
@@ -664,26 +752,15 @@ def _resolve_material(context, uid='', tree_uid=''):
     return material
 
 
-def _focus(context, material, kind, operation_id, preserve_selection=False):
+def _select_layer(material, kind, operation_id):
     library = LIBRARIES[kind]
     owned = [node for node in material.node_tree.nodes if node.get(library.OWNER) == operation_id]
     if not owned:
         raise ValueError('未找到这次创建的细化节点')
-    selected = [node for node in material.node_tree.nodes if node.select]
-    active = material.node_tree.nodes.active
     for node in material.node_tree.nodes:
         node.select = node in owned
-    material.node_tree.nodes.active = next((node for node in owned if node.type == 'MIX_RGB'), owned[0])
-    try:
-        if root_material(context) == material:
-            region = next(region for region in context.area.regions if region.type == 'WINDOW')
-            with context.temp_override(region=region):
-                bpy.ops.node.view_selected()
-    finally:
-        if preserve_selection:
-            for node in material.node_tree.nodes:
-                node.select = node in selected
-            material.node_tree.nodes.active = active
+    material.node_tree.nodes.active = next((node for node in owned if str(node.get(library.ROLE, '')).endswith('_mix')), owned[0])
+    return owned
 
 
 class _DetailOperator:
@@ -711,11 +788,12 @@ class _DetailOperator:
 class MATERIAL_OT_detail_visn(_DetailOperator, bpy.types.Operator):
     bl_idname = 'material.detail_visn'
     bl_label = '材质细化'
-    bl_description = ('只选中一个BSDF，为当前通道新增一层；无原贴图时用Value/RGB保留原值，候选图可留空，初始Mix为0，'
-                      'Value控制XYZ缩放。共享材质的所有引用一起变化')
+    bl_description = ('忽略已Mute的BSDF；唯一可用BSDF自动使用，多个时沿用上次目标，选中另一个时切换。'
+                      '为当前通道新增一层；无原贴图用Value/RGB保留原值，候选图可留空，初始贡献为0，'
+                      'Value控制XYZ缩放；所有候选图片自动设为Non-Color。共享材质和图片的引用一起变化')
     bl_options = {'REGISTER', 'UNDO'}
     action: bpy.props.EnumProperty(default='ADD', items=[(key, label, '') for key, label in (
-        ('PREVIEW', '预览'), ('ADD', '添加'), ('FOCUS', '定位'), ('CHECK', '检查'), ('REMOVE', '移除'))])
+        ('PREVIEW', '预览'), ('ADD', '添加'), ('CHECK', '检查'), ('REMOVE', '移除'))])
     kind: bpy.props.EnumProperty(items=[('COLOR', '颜色', ''), ('DATA', '数据', '')])
     operation_id: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
@@ -737,11 +815,9 @@ class MATERIAL_OT_detail_visn(_DetailOperator, bpy.types.Operator):
             if self.action == 'ADD':
                 kind, operation_id, result = apply(material)
                 if result['status'] != 'nothing_to_stage':
-                    _focus(context, material, kind, operation_id, preserve_selection=True)
+                    _select_layer(material, kind, operation_id)
                 if result['status'] == 'nothing_to_stage':
                     self.report({'WARNING'}, '该通道没有可细化的原贴图，未添加')
-            elif self.action == 'FOCUS':
-                _focus(context, material, self.kind, self.operation_id)
             elif self.action == 'REMOVE':
                 remove(material, self.kind, self.operation_id)
                 self.report({'INFO'}, '已移除本次细化节点，恢复原输入')
@@ -759,22 +835,6 @@ class MATERIAL_OT_detail_visn(_DetailOperator, bpy.types.Operator):
             return {'CANCELLED'}
         if context.area:
             context.area.tag_redraw()
-        return {'FINISHED'}
-
-
-class MATERIAL_OT_detail_cycle_visn(_DetailOperator, bpy.types.Operator):
-    bl_idname = 'material.detail_cycle_visn'
-    bl_label = '定位'
-    bl_description = '依次定位当前材质的细化层；每次下一层，最后一层后从头循环'
-    bl_options = {'INTERNAL'}
-
-    def execute(self, context):
-        try:
-            material = _resolve_material(context, self.material_uid, self.tree_uid)
-            cycle_layer(context, material)
-        except (ValueError, RuntimeError) as error:
-            self.report({'ERROR'}, str(error))
-            return {'CANCELLED'}
         return {'FINISHED'}
 
 
@@ -854,6 +914,43 @@ class MATERIAL_OT_detail_load_image_visn(_DetailOperator, bpy.types.Operator):
         return {'FINISHED'}
 
 
+class MATERIAL_OT_detail_sync_visn(_DetailOperator, bpy.types.Operator):
+    bl_idname = 'material.detail_sync_visn'
+    bl_label = '从另外的材质同步细化层'
+    bl_description = ('按框复制来源材质的细化层，保留框内节点与参数，跳过框外调整；'
+                      '追加保留现有层，替换仅处理对应通道的细化框。图片和节点组共用')
+    bl_options = {'REGISTER','UNDO'}
+    source_material: bpy.props.StringProperty(name='来源材质')
+    mode: bpy.props.EnumProperty(name='方式',default='APPEND',items=[
+        ('APPEND','追加','在当前结果后添加，保留已有细化层'),
+        ('REPLACE','替换','替换对应通道的现有细化框，保留框外调整')])
+
+    def invoke(self,context,event):
+        try:
+            if not self.material_uid:
+                self.capture(context)
+        except ValueError as error:
+            self.report({'ERROR'},str(error))
+            return {'CANCELLED'}
+        return context.window_manager.invoke_props_dialog(self,width=430)
+
+    def draw(self,context):
+        self.layout.prop_search(self,'source_material',bpy.data,'materials',text='来源材质')
+        self.layout.prop(self,'mode',expand=True)
+
+    def execute(self,context):
+        try:
+            material = _resolve_material(context,self.material_uid,self.tree_uid)
+            from .material_detail_sync import synchronize
+            result = synchronize(context,material,bpy.data.materials.get(self.source_material),self.mode)
+        except (ValueError,RuntimeError,KeyError,TypeError) as error:
+            self.report({'ERROR'},str(error))
+            return {'CANCELLED'}
+        self.report({'INFO'},f'已同步 {result["layers"]} 个细化框，涉及 {result["channels"]} 个通道')
+        context.area.tag_redraw()
+        return {'FINISHED'}
+
+
 class MATERIAL_OT_detail_choose_image_visn(_DetailOperator, bpy.types.Operator):
     bl_idname = 'material.detail_choose_image_visn'
     bl_label = '使用预览贴图'
@@ -879,7 +976,8 @@ class MATERIAL_OT_detail_choose_image_visn(_DetailOperator, bpy.types.Operator):
 
 
 _classes = (MaterialDetailImageVisn, MaterialDetailAssetVisn, MaterialDetailSettingsVisn,
-            MATERIAL_OT_detail_visn, MATERIAL_OT_detail_cycle_visn,
+            MATERIAL_OT_detail_visn,
+            MATERIAL_OT_detail_sync_visn,
             MATERIAL_OT_detail_load_image_visn, MATERIAL_OT_detail_choose_image_visn)
 
 
