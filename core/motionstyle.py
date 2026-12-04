@@ -200,34 +200,60 @@ def _graph_objects(context):
 # 表现就是面板里明明有追踪项、回调里却读到空列表，于是什么都不画。
 # 所以面板每次绘制都把「自己看到的 props」交给这里，回调优先用它，
 # 曲线收集也优先走这个 scene，而不是靠回调自己的 context。
-_UI = {"props": None}
+#
+# ⚠️ 这里只存「场景地址（int）」，绝不存 props 结构体本身。
+#    跨帧持有 PropertyGroup 是崩溃源（2026-11-29 实测 0xC0000005）：
+#    undo / 打开新文件会把 Scene 连同它的 IDProperty 组整块释放重建，而 Python
+#    侧的 PropertyGroup 属于「非 ID 结构体」——失效后**没有任何保护**，读属性
+#    不会抛 ReferenceError，而是直接解引用已释放的 IDProperty 组。
+#    所以曾用「读 props.enabled 看会不会抛异常」来验活的写法本身就是崩因
+#    （栈：pyrna_prop_to_py → RNA_property_boolean_get → IDP_GetPropertyFromGroup）。
+#    正确做法：只记地址，每帧用 bpy.data.scenes 重新解析成新的结构体。
+_UI = {"scene_ptr": 0}
 
 
 def bind_ui_props(props):
-    """面板绘制时调用：记住用户眼前的 Scene 上的 props（供绘制回调使用）"""
-    _UI["props"] = props
+    """面板绘制时调用：只记住「用户眼前这个 Scene」的地址，不持有结构体"""
+    ptr = 0
+    try:
+        owner = props.id_data
+        if isinstance(owner, bpy.types.Scene):
+            ptr = owner.as_pointer()
+    except Exception:
+        ptr = 0
+    _UI["scene_ptr"] = ptr
 
 
-def _alive(props):
-    """PropertyGroup 结构体是否还有效（换文件/撤销后旧指针会失效）"""
-    if props is None:
+def _scene_from_ptr(ptr):
+    """按地址在 bpy.data.scenes 里找回还活着的 Scene。
+    找不到 = 那个场景已经被换文件/撤销销毁，此时必须放弃旧数据。"""
+    if not ptr:
         return None
     try:
-        _ = props.enabled          # 失效的结构体读属性会抛 ReferenceError
-        _ = len(props.tracked)
-        return props
+        for scene in bpy.data.scenes:
+            try:
+                if scene.as_pointer() == ptr:
+                    return scene
+            except Exception:
+                continue
     except Exception:
-        return None
+        pass
+    return None
 
 
 def current_props(context_scene=None):
-    """绘制回调用的 props：面板绑定的优先，其次才是回调自己的 context.scene"""
-    props = _alive(_UI.get("props"))
-    if props is not None:
-        return props
-    if context_scene is not None:
-        return _alive(getattr(context_scene, "motion_style_props", None))
-    return None
+    """绘制回调用的 props：面板绑定的优先，其次才是回调自己的 context.scene。
+
+    每次都从活着的 Scene 上现取，不复用上一帧拿到的对象——崩溃就是复用来的。"""
+    scene = _scene_from_ptr(_UI.get("scene_ptr"))
+    if scene is None:
+        scene = context_scene
+    if scene is None:
+        return None
+    try:
+        return getattr(scene, "motion_style_props", None)
+    except Exception:
+        return None
 
 
 def _props_scene(props):
@@ -272,6 +298,16 @@ def selected_fcurves(context):
     return [fc for _obj, fc in selected_fcurve_pairs(context)]
 
 
+def _action_ptr(obj):
+    """物体当前 Action 的地址（没有动画数据返回 0）。5.x 的分层 Action 也走这里。"""
+    try:
+        ad = getattr(obj, "animation_data", None)
+        act = getattr(ad, "action", None) if ad is not None else None
+        return act.as_pointer() if act is not None else 0
+    except Exception:
+        return 0
+
+
 def selected_fcurves_in_scene(props):
     """「全部选中」的兜底：不看 context，直接扫 props 所属 Scene 里被选中物体的选中通道。
     只在 context 连物体都取不到时才会被调用。
@@ -294,7 +330,11 @@ def selected_fcurves_in_scene(props):
                 continue
             objs.append(obj)
     key = (getattr(props, "as_pointer", lambda: 0)(),
-           tuple(obj.as_pointer() for obj in objs))
+           tuple(obj.as_pointer() for obj in objs),
+           # 动作指针一起进键：animation_data_clear() / 换 Action 会把这些
+           # F-Curve 结构体整批释放，而物体指针没变，只靠上一行会命中旧缓存
+           # ——拿到已释放的 F-Curve 就是同一类野指针崩溃。
+           tuple(_action_ptr(obj) for obj in objs))
     if _SCAN["key"] == key and (time.perf_counter() - _SCAN["t"]) < 0.5:
         return list(_SCAN["fcurves"])
     out, seen = [], set()
@@ -1007,23 +1047,49 @@ def remove_draw_handler():
 
 
 def _prune_load_handler():
-    """清掉热重载前留下的同名 load_post 回调（模块 reload 后函数对象会换新的）"""
-    for fn in list(bpy.app.handlers.load_post):
-        if (getattr(fn, "__module__", None) == __name__
-                and getattr(fn, "__name__", None) == "_reset_on_load"):
-            try:
-                bpy.app.handlers.load_post.remove(fn)
-            except Exception:
-                pass
+    """清掉热重载前留下的同名回调（模块 reload 后函数对象会换新的）"""
+    for coll in (bpy.app.handlers.load_post,
+                 bpy.app.handlers.undo_post,
+                 bpy.app.handlers.redo_post):
+        for fn in list(coll):
+            if (getattr(fn, "__module__", None) == __name__
+                    and getattr(fn, "__name__", None) in ("_reset_on_load",
+                                                          "_reset_on_undo")):
+                try:
+                    coll.remove(fn)
+                except Exception:
+                    pass
+
+
+def _forget_all():
+    """所有跨帧缓存一起作废。换文件、撤销、重做都会把 ID 整块换掉，
+    缓存里的指针（以及 batch 背后的 GPU 缓冲）就全部作废了。"""
+    _UI["scene_ptr"] = 0
+    _CACHE.clear()
+    _ZERO.update(key=None, batch=None)
+    _GLOBAL.update(index=None, t=0.0)
+    _SCAN.update(key=None, t=0.0, fcurves=[])
 
 
 @persistent
 def _reset_on_load(_dummy):
     """换文件后清缓存：旧 batch 的 GPU 缓冲不可信，指针也会撞号"""
-    _CACHE.clear()
-    _GLOBAL["index"] = None
-    _ZERO.update(key=None, batch=None)
-    _migrate_props()
+    try:
+        _forget_all()
+        _migrate_props()
+    except Exception:
+        pass
+
+
+@persistent
+def _reset_on_undo(_dummy):
+    """撤销 / 重做：deep undo 会把 Scene 整个重建，上一帧缓存的 props 地址、
+    扫到的 F-Curve、采样批数据全部失效。不清的话下一帧就会去读野指针——
+    这就是 2026-11-29 那次 0xC0000005（join / transform_apply 之后重绘崩）。"""
+    try:
+        _forget_all()
+    except Exception:
+        pass
 
 
 _PROPS_VERSION = 2   # 2 = 加速度默认关闭（老 .blend 里存的是 True）
@@ -1412,6 +1478,8 @@ def register():
     bpy.types.Scene.motion_style_props = PointerProperty(type=MotionStyleProps)
     _prune_load_handler()
     bpy.app.handlers.load_post.append(_reset_on_load)
+    bpy.app.handlers.undo_post.append(_reset_on_undo)
+    bpy.app.handlers.redo_post.append(_reset_on_undo)
     _migrate_props()
     ensure_draw_handler()
 
@@ -1419,8 +1487,7 @@ def register():
 def unregister():
     remove_draw_handler()
     _prune_load_handler()
-    _CACHE.clear()
-    _ZERO.update(key=None, batch=None)
+    _forget_all()
     _GPU["shader"] = None
     if hasattr(bpy.types.Scene, "motion_style_props"):
         del bpy.types.Scene.motion_style_props
