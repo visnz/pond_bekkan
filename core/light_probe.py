@@ -1,4 +1,4 @@
-# 别馆灯光合成：相机角点体积探针、EV 吸光体、隐形遮光板及探针烘焙。
+# 别馆灯光合成：相机角点体积探针、EV 吸光体、隐形遮光板、探针烘焙及材质渐变空物体。
 import bpy
 import re
 from mathutils import Matrix, Vector
@@ -9,6 +9,8 @@ from .hierarchy import centro_global
 _ABSORBER_TAG = 'pond_bekkan_ev_absorber'
 _ABSORBER_NAME = re.compile(r'^EV吸光体_(\d+)$')
 _BLOCKER_TAG = 'pond_bekkan_invisible_blocker'
+_GRADIENT_COLLECTION_NAME = '渐变控制'
+_GRADIENT_COLLECTION_TAG = 'pond_bekkan_gradient_control_col'
 
 
 def _absorbers():
@@ -452,12 +454,200 @@ class OBJECT_OT_bake_ev_absorbers_visn(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _gradient_empty_scale(target, context):
+    """按目标物体局部原点到包围盒顶端 (+Z) 的距离计算等比缩放，避免零缩放或负缩放。"""
+    context.view_layer.update()
+    depsgraph = context.evaluated_depsgraph_get()
+    eval_obj = target.evaluated_get(depsgraph)
+    corners = eval_obj.bound_box if eval_obj is not None else target.bound_box
+    xs = [corner[0] for corner in corners]
+    ys = [corner[1] for corner in corners]
+    zs = [corner[2] for corner in corners]
+    max_z = max(zs)
+    dz = max_z - min(zs)
+    dx = max(xs) - min(xs)
+    dy = max(ys) - min(ys)
+    if max_z > 1e-6:
+        size = max_z
+    elif dz > 1e-6:
+        size = dz
+    elif max(dx, dy) > 1e-6:
+        size = max(dx, dy)
+    else:
+        size = 1.0
+    return Vector((size, size, size))
+
+
+def _find_gradient_collection(root_collection):
+    """在场景集合树中递归查找已有的渐变控制集合（支持用户将其挪到任意子集合内）。"""
+    pending = list(root_collection.children)
+    named_fallback = None
+    while pending:
+        col = pending.pop(0)
+        if col.is_editable:
+            if col.get(_GRADIENT_COLLECTION_TAG):
+                return col
+            if named_fallback is None and col.name == _GRADIENT_COLLECTION_NAME:
+                named_fallback = col
+        pending.extend(col.children)
+    return named_fallback
+
+
+def _gradient_control_collection(context):
+    root = context.scene.collection
+    existing = _find_gradient_collection(root)
+    if existing is not None:
+        return existing, False
+    if not root.is_editable:
+        raise ValueError('当前场景根集合不可编辑')
+    col = bpy.data.collections.new(_GRADIENT_COLLECTION_NAME)
+    col[_GRADIENT_COLLECTION_TAG] = True
+    root.children.link(col)
+    return col, True
+
+
+def create_gradient_empty(context):
+    """为唯一活跃物体创建子级箭头空物体，并在其活跃材质中追加渐变坐标映射节点。"""
+    target = context.active_object
+    selected = tuple(context.selected_objects)
+    if target is None or len(selected) != 1 or selected[0] != target:
+        raise ValueError('请仅选中一个活跃物体')
+    mat = target.active_material
+    if mat is None:
+        raise ValueError('当前活跃物体没有活跃材质')
+    if not mat.is_editable:
+        raise ValueError('当前活跃材质为不可编辑的链接数据')
+    if mat.node_tree is None and hasattr(mat, 'use_nodes'):
+        mat.use_nodes = True
+    tree = mat.node_tree
+    if tree is None:
+        raise ValueError('当前活跃材质没有可用节点树')
+
+    scale = _gradient_empty_scale(target, context)
+    collection, created_collection = _gradient_control_collection(context)
+
+    empty = None
+    created_nodes = []
+    try:
+        empty = bpy.data.objects.new(f'{target.name}_渐变控制', None)
+        collection.objects.link(empty)
+        empty.empty_display_type = 'SINGLE_ARROW'
+        empty.empty_display_size = 1.0
+        empty.parent = target
+        empty.parent_type = 'OBJECT'
+        empty.matrix_parent_inverse = Matrix.Identity(4)
+        empty.location = Vector((0.0, 0.0, 0.0))
+        empty.rotation_euler = (0.0, 0.0, 0.0)
+        empty.scale = scale
+
+        nodes = tree.nodes
+        existing = list(nodes)
+        if existing:
+            min_x = min(node.location_absolute.x for node in existing)
+            ref_node = (
+                next((node for node in existing if node.type == 'BSDF_PRINCIPLED'), None)
+                or next((node for node in existing if node.type == 'OUTPUT_MATERIAL'), None)
+                or existing[0]
+            )
+            base_x = min_x - 620.0
+            base_y = ref_node.location_absolute.y
+        else:
+            base_x, base_y = -600.0, 0.0
+
+        tex_coord = nodes.new('ShaderNodeTexCoord')
+        created_nodes.append(tex_coord)
+        tex_coord.object = empty
+        tex_coord.from_instancer = False
+        tex_coord.location = (base_x, base_y)
+
+        sep_xyz = nodes.new('ShaderNodeSeparateXYZ')
+        created_nodes.append(sep_xyz)
+        sep_xyz.location = (base_x + 200.0, base_y - 40.0)
+
+        math_add = nodes.new('ShaderNodeMath')
+        created_nodes.append(math_add)
+        math_add.operation = 'ADD'
+        math_add.use_clamp = True
+        math_add.inputs[1].default_value = 0.0
+        math_add.location = (base_x + 400.0, base_y - 20.0)
+
+        tree.links.new(tex_coord.outputs['Object'], sep_xyz.inputs['Vector'])
+        tree.links.new(sep_xyz.outputs['Z'], math_add.inputs[0])
+
+        for node in nodes:
+            node.select = False
+        for node in created_nodes:
+            node.select = True
+        nodes.active = math_add
+    except Exception:
+        for node in reversed(created_nodes):
+            try:
+                tree.nodes.remove(node)
+            except Exception:
+                pass
+        if empty is not None and empty.name in bpy.data.objects:
+            bpy.data.objects.remove(empty, do_unlink=True)
+        if created_collection and collection.name in bpy.data.collections:
+            bpy.data.collections.remove(collection)
+        raise
+
+    shared_count = sum(
+        1 for obj in bpy.data.objects
+        if any(slot.material == mat for slot in getattr(obj, 'material_slots', ()))
+    )
+    return empty, mat, shared_count
+
+
+class OBJECT_OT_create_gradient_empty_visn(bpy.types.Operator):
+    bl_idname = 'object.create_gradient_empty_visn'
+    bl_label = '创建材质渐变空物体'
+    bl_description = (
+        '为当前唯一活跃物体创建朝向+Z、按包围盒顶端缩放、归入「渐变控制」集合并无逆矩阵挂在其下(P=0)的箭头空物体，'
+        '并在活跃材质中创建 Texture Coordinate → Separate XYZ(Z) → Add(Clamp) 渐变节点'
+    )
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        if context.mode != 'OBJECT' or context.scene is None:
+            cls.poll_message_set('请在物体模式下执行')
+            return False
+        active = context.active_object
+        selected = context.selected_objects
+        if active is None or len(selected) != 1 or selected[0] != active:
+            cls.poll_message_set('请仅选中一个活跃物体')
+            return False
+        mat = active.active_material
+        if mat is None:
+            cls.poll_message_set('当前活跃物体没有活跃材质')
+            return False
+        if not mat.is_editable:
+            cls.poll_message_set('当前活跃材质为不可编辑的链接数据')
+            return False
+        return True
+
+    def execute(self, context):
+        try:
+            empty, mat, shared_count = create_gradient_empty(context)
+        except Exception as exc:
+            self.report({'ERROR'}, f'创建材质渐变空物体失败：{exc}')
+            return {'CANCELLED'}
+        for selected in list(context.selected_objects):
+            selected.select_set(False)
+        empty.select_set(True)
+        context.view_layer.objects.active = empty
+        extra = f'（注意：材质「{mat.name}」被 {shared_count} 个物体共用）' if shared_count > 1 else ''
+        self.report({'INFO'}, f'已创建 {empty.name} 并在材质「{mat.name}」中生成渐变映射节点{extra}')
+        return {'FINISHED'}
+
+
 _classes = (
     CAMERA_OT_create_volume_probe_visn,
     CAMERA_OT_align_volume_probe_visn,
     OBJECT_OT_create_ev_absorber_visn,
     OBJECT_OT_create_invisible_blocker_visn,
     OBJECT_OT_bake_ev_absorbers_visn,
+    OBJECT_OT_create_gradient_empty_visn,
 )
 
 
