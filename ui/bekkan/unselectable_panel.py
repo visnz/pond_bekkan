@@ -55,6 +55,8 @@ class BEKKAN_PT_unselectable(bpy.types.Panel):
         layout = self.layout
         locked = adjusting = 0
         for obj in scene.objects:
+            if not managed_object(obj):
+                continue
             if obj.hide_select:
                 locked += 1
             elif managed_object(obj):

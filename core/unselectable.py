@@ -1,6 +1,7 @@
 # 别馆 · 不可选对象管理。列表直接读场景对象，只有临时解锁状态随工程保存。
 import bpy
 from bpy.app.handlers import persistent
+from .decals import is_box
 
 
 _msgbus_owner = object()
@@ -8,7 +9,7 @@ _display_lock_states = {}
 
 
 def managed_object(obj):
-    return obj.hide_select or getattr(obj, 'bekkan_selection_adjusting', False)
+    return not is_box(obj) and (obj.hide_select or getattr(obj, 'bekkan_selection_adjusting', False))
 
 
 def _tag_redraw(_self=None, _context=None):
@@ -23,6 +24,9 @@ def _tag_redraw(_self=None, _context=None):
 def _sync_object_display(obj):
     """只联动禁选对象和刚解锁对象，不覆盖普通可选对象的自定义显示。"""
     uid = obj.session_uid
+    if is_box(obj):
+        _display_lock_states.pop(uid, None)
+        return False
     was_locked = _display_lock_states.get(uid, False)
     _display_lock_states[uid] = obj.hide_select
     target = 'BOUNDS' if obj.hide_select else (
@@ -185,7 +189,7 @@ class OBJECT_OT_manage_unselectable_visn(bpy.types.Operator):
     def execute(self, context):
         # session_uid 不随改名变化，也不会把同名链接对象认成另一个对象。
         obj = next((o for o in context.scene.objects if str(o.session_uid) == self.target_uid), None)
-        if obj is None:
+        if obj is None or is_box(obj):
             self.report({'WARNING'}, '对象已删除或已移出当前场景')
             return {'CANCELLED'}
         if not obj.is_editable:

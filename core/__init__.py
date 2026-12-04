@@ -7,7 +7,7 @@ from . import (snapshot, hierarchy, stage, anime, breath, skirt_autosway, render
                renderlayers, analyzer, outline, debug, light_probe, unselectable, shader_tools,
                workspace_setup, autoblend, fab_material, visibility_audit,
                file_size_audit, geometry_tools, fotosketcher, material_stl_export,
-               world_sun_calc, motionstyle, node_tools, playblast, lookdev, material_detail)
+               world_sun_calc, motionstyle, node_tools, playblast, lookdev, material_detail, decals, decal_folders, decal_order)
 
 _MODULES = (
     snapshot, hierarchy, stage, anime, breath, skirt_autosway, render_preset, texture,
@@ -15,7 +15,7 @@ _MODULES = (
     palette, trace2solid, sixproj, lightdesk, bakemap, splitter,
     renderlayers, analyzer, outline, debug, light_probe, unselectable, shader_tools,
     workspace_setup, autoblend, fab_material, visibility_audit, file_size_audit,
-    geometry_tools, fotosketcher, material_stl_export, world_sun_calc, motionstyle, node_tools, playblast, lookdev, material_detail,
+    geometry_tools, fotosketcher, material_stl_export, world_sun_calc, motionstyle, node_tools, playblast, lookdev, material_detail, decals, decal_folders, decal_order,
 )
 
 
