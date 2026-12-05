@@ -10,6 +10,8 @@ from mathutils import Matrix
 FLAG = "decal_projector"
 BASE = "bekkan_decal_base"
 GROUP = "bekkan_decal_projection"
+DUAL_PROJECTION = "bekkan_decal_dual_projection"
+CATALOG_HIDDEN = "_bekkan_decal_material_hidden"
 SNAP_STATE = "_bekkan_decal_snap_before"
 EDIT_SNAP = dict(use_snap=True, snap_elements={'FACE'}, use_snap_translate=True,
                  use_snap_align_rotation=True, snap_target='ACTIVE', use_snap_selectable=True)
@@ -95,12 +97,76 @@ def _invalidate_projection_cache(_scene, depsgraph):
             _projection_cache.pop(data.session_uid, None)
 
 
-def scene_materials(scene):
-    materials = {s.material for obj in scene.objects for s in obj.material_slots if s.material}
-    for mat in materials:
-        if mat.session_uid not in _projection_cache:
-            _projection_cache[mat.session_uid] = projection_material(mat)
-    return {m for m in materials if _projection_cache[m.session_uid]}
+def is_projection_cached(mat):
+    if not mat:
+        return False
+    if mat.session_uid not in _projection_cache:
+        _projection_cache[mat.session_uid] = projection_material(mat)
+    return _projection_cache[mat.session_uid]
+
+
+def focus_decal_material(scene, mat):
+    """UIList 按 bpy.data.materials 中的索引定位，再处理筛选和显示顺序。"""
+    if not is_projection_cached(mat):
+        return
+    index = bpy.data.materials.find(mat.name)
+    if index < 0 or bpy.data.materials[index] != mat:
+        index = next((i for i, candidate in enumerate(bpy.data.materials) if candidate == mat), -1)
+    if index >= 0:
+        scene.bekkan_decal_mat_index = index
+        scene.bekkan_decal_inspect = mat
+
+
+class BEKKAN_PG_decal_material(bpy.types.PropertyGroup):
+    material: bpy.props.PointerProperty(type=bpy.types.Material)
+
+
+def keep_decal_material(scene, mat):
+    if is_projection_cached(mat):
+        if mat.is_editable and CATALOG_HIDDEN in mat:
+            del mat[CATALOG_HIDDEN]
+        catalog = scene.bekkan_decal_material_catalog
+        if not any(entry.material == mat for entry in catalog):
+            catalog.add().material = mat
+
+
+def material_catalog():
+    """文件级材质列表，使用状态按实际贴花槽统计。"""
+    available = {entry.material for scene in bpy.data.scenes
+                 for entry in scene.bekkan_decal_material_catalog if entry.material}
+    used = set()
+    for obj in bpy.data.objects:
+        if not obj.material_slots:
+            continue
+        materials = {slot.material for slot in obj.material_slots if slot.material}
+        box = bool(materials) and is_box(obj)
+        if box:
+            used.update(materials)
+        available.update(mat for mat in materials
+                         if (box or (mat.is_editable and not mat.get(CATALOG_HIDDEN))) and is_projection_cached(mat))
+    return available, used
+
+
+def drop_decal_material(mat):
+    for scene in bpy.data.scenes:
+        if not scene.is_editable:
+            continue
+        catalog = scene.bekkan_decal_material_catalog
+        for index in reversed(range(len(catalog))):
+            if catalog[index].material == mat:
+                catalog.remove(index)
+        if scene.bekkan_decal_inspect == mat:
+            scene.bekkan_decal_inspect = None
+    # 有非贴花引用或资产标记时只移出列表，保留材质数据。
+    if not mat.is_editable:
+        return False
+    if mat.asset_data or mat.users > int(mat.use_fake_user):
+        mat[CATALOG_HIDDEN] = True
+        return False
+    mat.use_fake_user = False
+    _projection_cache.pop(mat.session_uid, None)
+    bpy.data.materials.remove(mat, do_unlink=False)
+    return True
 
 
 def flatten_legacy_look(mat):
@@ -173,11 +239,20 @@ def upgrade_looks(*_):
         if mat.node_tree and any(n.type=='GROUP' and n.node_tree and
                                  n.node_tree.name.startswith('Decal · 基础外观') for n in mat.node_tree.nodes):
             flatten_legacy_look(mat)
+    for scene in bpy.data.scenes:
+        if not scene.is_editable:
+            continue
+        for obj in scene.objects:
+            if is_box(obj):
+                for slot in obj.material_slots:
+                    keep_decal_material(scene, slot.material)
 
 
 def base_material():
     for mat in bpy.data.materials:
-        if mat.get(BASE) and not mat.library and projection_material(mat):
+        if (mat.get(BASE) and not mat.library and mat.node_tree
+                and any(n.type == 'GROUP' and n.node_tree and n.node_tree.get(DUAL_PROJECTION)
+                        for n in mat.node_tree.nodes) and projection_material(mat)):
             flatten_legacy_look(mat)
             return mat
     with bpy.data.libraries.load(str(Path(__file__).with_name('decal_base.blend'))) as (_, dst):
@@ -327,6 +402,9 @@ def activate(context, obj):
         raise ValueError("请检查集合禁选和局部视图")
     if previous != obj:
         end_edit(scene)
+    for slot in obj.material_slots:
+        keep_decal_material(scene, slot.material)
+    focus_decal_material(scene, obj.active_material)
     scene.bekkan_decal_edit_object = obj
     show_box_overlay(obj)
     apply_edit_snap(scene)
@@ -380,10 +458,8 @@ def sync_lock_setting(scene, context):
 def sync_management(scene, context):
     if not scene.bekkan_decal_managed:
         end_edit(scene)
-        from .decal_folders import restore
-        for layer in scene.view_layers:
-            if getattr(layer, 'bekkan_decal_solo', None):
-                restore(layer)
+        from .decal_folders import restore_solos
+        restore_solos(scene)
     sync_lock_setting(scene, context)
 
 
@@ -444,7 +520,8 @@ class BEKKAN_OT_decal_manage(bpy.types.Operator):
     bl_options = {'UNDO'}
     action: bpy.props.EnumProperty(items=[(k, label, '') for k, label in (
         ('SELECT','选中'), ('COPY','复制'), ('DELETE','删除'), ('USERS','选择材质用户'),
-        ('UNIQUE','独立材质'), ('ASSIGN','应用材质'), ('FINISH','结束编辑'))])
+        ('UNIQUE','独立材质'), ('ASSIGN','应用材质'), ('MATERIAL_DELETE','删除闲置贴花材质'),
+        ('FINISH','结束编辑'))])
     target: bpy.props.StringProperty()
 
     @classmethod
@@ -454,9 +531,10 @@ class BEKKAN_OT_decal_manage(bpy.types.Operator):
             'COPY': f'复制「{target}」到原文件夹，共用材质，并进入副本编辑',
             'DELETE': f'从当前场景删除贴花「{target}」，操作可撤销',
             'SELECT': f'激活「{target}」，启用面吸附',
-            'FINISH': '关闭贴花编辑，显示为包围盒并恢复吸附',
+            'FINISH': '结束贴花编辑，显示为包围盒并恢复吸附',
             'USERS': f'选择当前视图中使用「{target}」的可选对象',
             'ASSIGN': f'将「{target}」应用到当前贴花',
+            'MATERIAL_DELETE': f'从列表移除「{target}」，材质无其他用途时删除数据',
         }.get(properties.action, '管理贴花')
 
     def execute(self, context):
@@ -465,24 +543,38 @@ class BEKKAN_OT_decal_manage(bpy.types.Operator):
         scene = context.scene
         obj = context.active_object
         if self.action == 'FINISH':
+            editing = scene.bekkan_decal_edit_object
+            if editing:
+                focus_decal_material(scene, editing.active_material)
             end_edit(scene)
             return {'FINISHED'}
-        if self.action in {'USERS','ASSIGN'}:
+        if self.action in {'USERS', 'ASSIGN', 'MATERIAL_DELETE'}:
             mat = bpy.data.materials.get(self.target)
-            if mat not in scene_materials(scene):
+            available, used = material_catalog()
+            if mat not in available:
                 return {'CANCELLED'}
-            if self.action == 'USERS':
-                scene.bekkan_decal_mat_index = bpy.data.materials.find(mat.name)
-                scene.bekkan_decal_inspect = mat
+            if self.action == 'MATERIAL_DELETE':
+                if mat in used:
+                    self.report({'WARNING'}, '还有贴花使用这个材质')
+                    return {'CANCELLED'}
+                if not drop_decal_material(mat):
+                    self.report({'INFO'}, '已移出贴花列表，材质仍有其他用途')
+            elif self.action == 'USERS':
+                focus_decal_material(scene, mat)
                 users = [o for o in context.selectable_objects if any(s.material == mat for s in o.material_slots)]
                 if not users:
                     self.report({'INFO'}, "当前视图层的材质使用对象均被隐藏或禁选")
                     return {'FINISHED'}
                 select_only(context, users)
-            elif obj and is_box(obj) and obj.is_editable and obj.active_material:
+            elif obj and is_box(obj) and obj.is_editable and obj.material_slots:
                 slot = obj.material_slots[obj.active_material_index]
-                slot.link = 'OBJECT'
+                previous = slot.material
+                if slot.link == 'DATA' and obj.data.users > 1:
+                    slot.link = 'OBJECT'
                 slot.material = mat
+                keep_decal_material(scene, previous)
+                keep_decal_material(scene, mat)
+                focus_decal_material(scene, mat)
             else:
                 return {'CANCELLED'}
             return {'FINISHED'}
@@ -526,10 +618,19 @@ class BEKKAN_OT_decal_manage(bpy.types.Operator):
                     if any(s != scene and (col == s.collection or col in tuple(s.collection.children_recursive)) for s in bpy.data.scenes):
                         self.report({'WARNING'}, "对象集合被共享，请先在当前场景独立集合")
                         return {'CANCELLED'}
+            from .decal_folders import restore
+            for layer in scene.view_layers:
+                if layer.bekkan_decal_solo_object == obj:
+                    restore(layer)
             if scene.bekkan_decal_edit_object == obj:
                 end_edit(scene)
+            for slot in obj.material_slots:
+                keep_decal_material(scene, slot.material)
             if len(obj.users_scene) == 1:
+                mesh = obj.data
                 bpy.data.objects.remove(obj, do_unlink=True)
+                if not mesh.users:
+                    bpy.data.meshes.remove(mesh)
             else:
                 for col in list(obj.users_collection):
                     if col == scene.collection or col in tuple(scene.collection.children_recursive):
@@ -547,12 +648,16 @@ class BEKKAN_OT_decal_manage(bpy.types.Operator):
                     if n.type == 'GROUP' and n.node_tree == shared:
                         n.node_tree = separate
             slot = obj.material_slots[obj.active_material_index]
-            slot.link = 'OBJECT'
+            if slot.link == 'DATA' and obj.data.users > 1:
+                slot.link = 'OBJECT'
             slot.material = independent
+            keep_decal_material(scene, mat)
+            keep_decal_material(scene, independent)
+            focus_decal_material(scene, independent)
         return {'FINISHED'}
 
 
-_classes = (BEKKAN_OT_decal_place, BEKKAN_OT_decal_manage)
+_classes = (BEKKAN_PG_decal_material, BEKKAN_OT_decal_place, BEKKAN_OT_decal_manage)
 
 
 def _list_activate(scene, context):
@@ -579,6 +684,7 @@ def register():
     bpy.types.Scene.bekkan_decal_collection = bpy.props.PointerProperty(type=bpy.types.Collection)
     bpy.types.Scene.bekkan_decal_index = bpy.props.IntProperty(min=0, update=_list_activate)
     bpy.types.Scene.bekkan_decal_mat_index = bpy.props.IntProperty()
+    bpy.types.Scene.bekkan_decal_material_catalog = bpy.props.CollectionProperty(type=BEKKAN_PG_decal_material)
     bpy.types.Scene.bekkan_decal_inspect = bpy.props.PointerProperty(type=bpy.types.Material)
     bpy.types.Scene.bekkan_decal_user_index = bpy.props.IntProperty()
     bpy.types.Scene.bekkan_decal_edit_object = bpy.props.PointerProperty(type=bpy.types.Object)
@@ -602,7 +708,7 @@ def unregister():
     bpy.app.handlers.depsgraph_update_post.remove(_sync_boxes)
     reset_editing()
     del bpy.types.Scene.bekkan_decal_edit_object
-    for name in ('bekkan_decal_managed', 'bekkan_decal_snap', 'bekkan_decal_default_lock', 'bekkan_decal_user_index', 'bekkan_decal_inspect', 'bekkan_decal_mat_index','bekkan_decal_index','bekkan_decal_collection'):
+    for name in ('bekkan_decal_managed', 'bekkan_decal_snap', 'bekkan_decal_default_lock', 'bekkan_decal_user_index', 'bekkan_decal_inspect', 'bekkan_decal_mat_index', 'bekkan_decal_material_catalog', 'bekkan_decal_index', 'bekkan_decal_collection'):
         delattr(bpy.types.Scene,name)
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)

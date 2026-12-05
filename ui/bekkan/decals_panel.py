@@ -1,7 +1,7 @@
 """别馆 · 贴花投射盒及投影材质。"""
 import bpy
-from ...core.decals import SNAP_STATE, end_edit, is_box, scene_materials
-from ...core.decal_folders import folders, layer_for, restore
+from ...core.decals import SNAP_STATE, end_edit, focus_decal_material, is_box, material_catalog
+from ...core.decal_folders import folders, restore_solos, visibility_hidden
 
 
 def button(row, action, target, icon, text='', depress=False):
@@ -10,10 +10,11 @@ def button(row, action, target, icon, text='', depress=False):
     op.target = target
 
 
-def folder_button(layout, action, folder, label, icon, active=False):
+def folder_button(layout, action, folder, label, icon, active=False, *, target=''):
     op = layout.operator('object.decal_folder_visn', text=label, icon=icon, depress=active)
     op.action = action
     op.folder = folder.name if folder else ''
+    op.target = target
     return op
 
 
@@ -82,12 +83,25 @@ def sync_tree(scene):
             bpy.app.timers.register(_refresh)
 
 
+def _focus_selected_decal(scene, context):
+    index = scene.bekkan_decal_tree_index
+    if not scene.bekkan_decal_managed or not 0 <= index < len(scene.bekkan_decal_rows):
+        return
+    row = scene.bekkan_decal_rows[index]
+    if row.kind != 'BOX':
+        return
+    obj = scene.objects.get(row.name)
+    if obj and is_box(obj):
+        focus_decal_material(scene, obj.active_material)
+
+
 class BEKKAN_UL_decals(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index=0, flt_flag=0):
         scene = context.scene
+        layer = context.view_layer
         row = layout.row(align=True)
         if item.depth:
-            row.separator(factor=min(item.depth, 10) * 0.7)
+            row.separator(factor=min(item.depth, 6) * 0.6)
         if item.kind in {'ROOT', 'FOLDER'}:
             root = item.kind == 'ROOT'
             col = scene.bekkan_decal_collection if root else bpy.data.collections.get(item.name)
@@ -97,43 +111,66 @@ class BEKKAN_UL_decals(bpy.types.UIList):
             folder_button(row, 'FILTER', None if root else col, item.name,
                           'OUTLINER_COLLECTION' if root else 'FILE_FOLDER',
                           scene.bekkan_decal_folder == (None if root else col))
-            if col and not root:
-                branch = layer_for(context.view_layer,col)
-                folder_button(row,'VISIBLE',col,'','HIDE_ON' if branch and branch.hide_viewport else 'HIDE_OFF')
-                folder_button(row,'SOLO',col,'','SOLO_ON' if context.view_layer.bekkan_decal_solo == col else 'SOLO_OFF')
+            if col:
+                controls = row.row(align=True)
+                controls.alignment = 'RIGHT'
+                controls.enabled = col.is_editable
+                solo = layer.bekkan_decal_solo == col
+                hidden = visibility_hidden(layer, col=col)
+                folder_button(controls, 'SOLO', col, '', 'SOLO_ON' if solo else 'SOLO_OFF', solo)
+                folder_button(controls, 'VISIBLE', col, '', 'HIDE_ON' if hidden else 'HIDE_OFF')
             return
         item = scene.objects.get(item.name)
         if not item:
             return
-        editing = context.scene.bekkan_decal_edit_object == item
-        button(row, 'FINISH' if editing else 'SELECT', item.name, 'MESH_CUBE', item.name, editing)
-        priority = row.row(align=True)
-        priority.enabled = bool(item.parent and item.parent.type == 'MESH' and item.parent.is_editable)
-        priority.alert = bool(item.get('_bekkan_order_error'))
-        priority.prop(item, 'bekkan_decal_order', text='')
-        if editing:
-            button(row, 'FINISH', item.name, 'CHECKMARK', '关闭')
-        row.context_pointer_set('decal_move_object', item)
-        row.menu('BEKKAN_MT_move_decal', text='', icon='FILE_FOLDER')
-        button(row,'COPY',item.name,'DUPLICATE')
-        button(row,'DELETE',item.name,'X')
+        editing = scene.bekkan_decal_edit_object == item
+        button(row, 'FINISH' if editing else 'SELECT', item.name,
+               'CHECKMARK' if editing else 'MESH_CUBE', depress=editing)
+        row.prop(item, 'name', text='', emboss=False)
+        controls = row.row(align=True)
+        controls.alignment = 'RIGHT'
+        controls.enabled = item.is_editable
+        solo = layer.bekkan_decal_solo_object == item
+        hidden = visibility_hidden(layer, obj=item)
+        folder_button(controls, 'SOLO', None, '', 'SOLO_ON' if solo else 'SOLO_OFF', solo, target=item.name)
+        folder_button(controls, 'VISIBLE', None, '', 'HIDE_ON' if hidden else 'HIDE_OFF', target=item.name)
+        controls.context_pointer_set('decal_move_object', item)
+        controls.menu('BEKKAN_MT_move_decal', text='', icon='FILE_FOLDER')
+        button(controls, 'COPY', item.name, 'DUPLICATE')
+        button(controls, 'DELETE', item.name, 'X')
 
 
 class BEKKAN_UL_decal_materials(bpy.types.UIList):
+    USED = 1
+
+    def draw_filter(self, context, layout):
+        layout.prop(self, 'filter_name', text='', icon='VIEWZOOM')
+
     def filter_items(self, context, data, propname):
-        used = scene_materials(context.scene)
+        available, used = material_catalog()
         items = getattr(data, propname)
         query = self.filter_name.casefold()
-        flags = [self.bitflag_filter_item if m in used and query in m.name.casefold() else 0 for m in items]
-        return flags, bpy.types.UI_UL_list.sort_items_by_name(items, 'name')
+        flags = [(self.bitflag_filter_item | (self.USED if mat in used else 0))
+                 if mat in available and query in mat.name.casefold() else 0 for mat in items]
+        indices = sorted(range(len(items)), key=lambda i: (items[i] not in used, items[i].name.casefold()),
+                         reverse=self.use_filter_sort_reverse)
+        order = [0] * len(items)
+        for rank, index in enumerate(indices):
+            order[index] = rank
+        return flags, order
 
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index=0, flt_flag=0):
         row = layout.row(align=True)
         button(row,'USERS',item.name,'MATERIAL',item.name)
         sub = row.row(align=True)
+        sub.alignment = 'RIGHT'
         obj = context.active_object
-        sub.enabled = bool(obj and is_box(obj) and obj.active_material)
-        button(sub,'ASSIGN',item.name,'IMPORT','应用到当前')
+        sub.enabled = bool(obj and is_box(obj) and obj.is_editable and obj.material_slots)
+        button(sub, 'ASSIGN', item.name, 'IMPORT')
+        if not flt_flag & self.USED:
+            drop = row.row(align=True)
+            drop.alignment = 'RIGHT'
+            button(drop, 'MATERIAL_DELETE', item.name, 'X')
 
 
 class BEKKAN_PT_decal_settings(bpy.types.Panel):
@@ -146,7 +183,6 @@ class BEKKAN_PT_decal_settings(bpy.types.Panel):
         self.layout.prop(scene, 'bekkan_decal_managed')
         options = self.layout.column()
         options.enabled = scene.bekkan_decal_managed
-        options.prop(scene, 'bekkan_decal_snap')
         options.prop(scene, 'bekkan_decal_default_lock')
 
 
@@ -169,6 +205,8 @@ class BEKKAN_PT_decals(bpy.types.Panel):
         header.popover(panel='BEKKAN_PT_decal_settings', text='', icon='PREFERENCES')
         if not scene.bekkan_decal_managed:
             return
+        layout.prop(scene, 'bekkan_decal_snap', text='面吸附', toggle=True,
+                    icon='SNAP_ON' if scene.bekkan_decal_snap else 'SNAP_OFF')
         sync_tree(scene)
         layout.template_list('BEKKAN_UL_decals','',scene,'bekkan_decal_rows',scene,'bekkan_decal_tree_index',rows=7)
         layout.label(text='投影材质')
@@ -183,16 +221,15 @@ def register():
         bpy.utils.register_class(cls)
     bpy.types.Collection.bekkan_decal_collapsed = bpy.props.BoolProperty(name='折叠文件夹')
     bpy.types.Scene.bekkan_decal_rows = bpy.props.CollectionProperty(type=BEKKAN_PG_decal_row, options={'SKIP_SAVE'})
-    bpy.types.Scene.bekkan_decal_tree_index = bpy.props.IntProperty(options={'SKIP_SAVE'})
+    bpy.types.Scene.bekkan_decal_tree_index = bpy.props.IntProperty(
+        options={'SKIP_SAVE'}, update=_focus_selected_decal)
 
 
 def unregister():
     for scene in bpy.data.scenes:
         if SNAP_STATE in scene or scene.bekkan_decal_edit_object:
             end_edit(scene)
-        for layer in scene.view_layers:
-            if layer.bekkan_decal_solo:
-                restore(layer)
+        restore_solos(scene)
     if bpy.app.timers.is_registered(_refresh):
         bpy.app.timers.unregister(_refresh)
     _pending.clear()
