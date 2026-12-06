@@ -1,21 +1,23 @@
 """仅 UI 使用的缩略图资源；惰性加载，模式切换/加载工程/重载时释放。"""
+import json
 from pathlib import Path
 
 import bpy
 import bpy.utils.previews
 from bpy.app.handlers import persistent
 
-from ...core.material_detail import (root_material, endpoint, original_images, scan_assets,
+from ...core import material_detail_registered as registered
+from ...core.material_detail import (root_material, endpoint, original_images, scan_assets, browser_library,
                                    image_visible, current_candidate, _normal_images)
 
-_state = {'previews': None, 'items': {}, 'failed': set(), 'values': {}, 'keys': {}}
+_state = {'previews': None, 'items': {}, 'failed': set(), 'values': {}, 'keys': {}, 'pending': set(), 'prepared': {}}
 
 
 def clear(keep_items=False):
     if _state['previews'] is not None:
         bpy.utils.previews.remove(_state['previews'])
     items = _state['items'] if keep_items else {}
-    _state.update(previews=None, items=items, failed=set())
+    _state.update(previews=None, items=items, failed=set(), prepared={})
     if not keep_items:
         _state.update(values={}, keys={})
 
@@ -51,15 +53,41 @@ def icon(image):
     return 0
 
 
-def _file_icon(path):
+def _entry_icon(entry, prepare=False):
+    path = entry.preview_path if entry.registered_info else entry.path
+    if not path:
+        return 0
     key = 'asset:' + path
+    collection = _state['previews']
+    if collection is not None and key in collection:
+        return collection[key].icon_id
+    if not prepare:
+        return 0
+    file = Path(path)
+    blend_entry = file.parent.name == 'NodeTree' and file.parent.parent.is_file()
+    if not blend_entry and not file.is_file():
+        return 0
     collection = _collection()
-    if key not in collection and key not in _state['failed']:
-        try:
-            collection.load(key, path, 'IMAGE', force_reload=True)
-        except (RuntimeError, OSError):
-            _state['failed'].add(key)
-    return collection[key].icon_id if key in collection else 0
+    try:
+        preview = collection.load(key, path, 'BLEND' if blend_entry else 'IMAGE', force_reload=True)
+        # Read pixels on the main thread before the enum callback hands the icon to Blender.
+        if min(preview.image_size) > 0:
+            return preview.icon_id
+    except (OSError, RuntimeError, KeyError):
+        pass
+    if key in collection:
+        del collection[key]
+    return 0
+
+
+def _prepare_assets(settings):
+    complete = True
+    for entry in settings.asset_files:
+        if not image_visible(settings, entry.name):
+            continue
+        if (not entry.registered_info or entry.preview_path) and not _entry_icon(entry, prepare=True):
+            complete = False
+    return complete
 
 
 def _value(key):
@@ -91,6 +119,9 @@ def selected_image(material):
         return None
 
 
+_SYNC_OPTION = [('NONE', '同步资产库', '正在更新候选贴图', 0, 0)]
+
+
 def _items(material, _context):
     settings = material.material_detail_visn
     if settings.image_source == 'CURRENT':
@@ -100,7 +131,10 @@ def _items(material, _context):
         original_icon = icon(original) if original and image_visible(settings, original.name) else 0
         options.insert(0, ('ORIGINAL', '原图', '借用当前通道的原图占位；不读取筛选以外的缩略图', original_icon, 0))
     else:
-        options = [('asset_' + str(i), Path(entry.path).name, entry.path, _file_icon(entry.path),
+        if (settings.asset_library_mode == 'FOLLOW' and _context and
+                settings.scanned_library != browser_library(_context)):
+            return _SYNC_OPTION
+        options = [('asset_' + str(i), Path(entry.path).name, entry.path, _entry_icon(entry),
                     _value('asset:' + entry.path)) for i, entry in enumerate(settings.asset_files)
                    if image_visible(settings, Path(entry.path).name)]
         options.insert(0, ('NONE', '选择图片', '从资产目录选择图片，添加时才载入', 0, 0))
@@ -136,7 +170,16 @@ def _set(material, value):
             settings.image_source = 'CURRENT'
             settings.image_a, settings.borrow_a = image, False
     elif key.startswith('asset:'):
-        settings.image_source, settings.asset_path = 'ASSET', key[6:]
+        if settings.image_source != 'ASSET':
+            settings.image_source = 'ASSET'
+        settings.asset_path = key[6:]
+        entry = next((e for e in settings.asset_files if e.path == settings.asset_path), None)
+        if entry and entry.registered_info and not bpy.app.background:
+            try:
+                registered.ensure_available(json.loads(entry.registered_info))
+                settings.library_error = ''
+            except (ValueError, RuntimeError, OSError) as error:
+                settings.library_error = str(error)
 
 
 class WM_OT_detail_refresh_previews_visn(bpy.types.Operator):
@@ -153,7 +196,8 @@ class WM_OT_detail_refresh_previews_visn(bpy.types.Operator):
         clear(keep_items=True)
         errors = []
         if material.material_detail_visn.image_source == 'ASSET':
-            scan_assets(material.material_detail_visn)
+            scan_assets(material.material_detail_visn, context)
+            _prepare_assets(material.material_detail_visn)
             if material.material_detail_visn.library_error:
                 self.report({'WARNING'}, material.material_detail_visn.library_error)
             context.area.tag_redraw()
@@ -192,9 +236,55 @@ def draw(layout, context, material):
     settings = material.material_detail_visn
     layout.prop(settings, 'image_source', expand=True)
     if settings.image_source == 'ASSET':
-        layout.prop(settings, 'library_root', text='')
+        follow = settings.asset_library_mode == 'FOLLOW'
+        reference = browser_library(context) if follow else ''
+        uid = material.session_uid
+        rescan = not settings.asset_scan_done or (follow and settings.scanned_library != reference)
+        signature = tuple((entry.path, entry.preview_path) for entry in settings.asset_files)
+        if (rescan or _state['prepared'].get(uid) != signature) and uid not in _state['pending']:
+            screen = context.screen
+            retries = 0
+            generation = _state['prepared']
+            _state['pending'].add(uid)
+
+            def refresh():
+                nonlocal rescan, retries
+                try:
+                    if generation is not _state['prepared'] or settings.image_source != 'ASSET':
+                        _state['pending'].discard(uid)
+                        return None
+                    if follow and settings.scanned_library != reference and not rescan:
+                        _state['pending'].discard(uid)
+                        return None
+                    if rescan:
+                        scan_assets(settings, library_reference=reference)
+                        rescan = False
+                    ready = _prepare_assets(settings)
+                    generation[uid] = tuple((entry.path, entry.preview_path) for entry in settings.asset_files)
+                    if screen:
+                        for area in screen.areas:
+                            if area.type == 'NODE_EDITOR':
+                                area.tag_redraw()
+                    if not ready and retries < 24:
+                        retries += 1
+                        return .5
+                except ReferenceError:
+                    pass
+                _state['pending'].discard(uid)
+                return None
+            bpy.app.timers.register(refresh)
+        if follow and reference not in {'ALL', 'LOCAL', 'ESSENTIALS', 'ONLINE_ESSENTIALS'}:
+            layout.label(text=reference, icon='ASSET_MANAGER')
+        if settings.library_error:
+            layout.label(text=settings.library_error, icon='ERROR')
+        if settings.asset_scan_done and not settings.asset_files:
+            layout.label(text='未找到细节图，可同步资产库后刷新')
+        entry = next((e for e in settings.asset_files if e.path == settings.asset_path), None)
+        if entry and entry.registered_info:
+            info = json.loads(entry.registered_info)
+            layout.label(text='JSON 2.0' if info['record'] else '旧版无匹配 JSON')
     row = layout.row(align=True)
-    row.template_icon_view(material, 'detail_gallery_visn', show_labels=False, scale=9, scale_popup=6)
+    row.template_icon_view(material, 'detail_gallery_visn', show_labels=True, scale=9, scale_popup=6)
     controls = row.column(align=True)
     controls.operator('wm.detail_refresh_previews_visn', text='', icon='FILE_REFRESH')
     controls.popover(panel='BEKKAN_PT_material_detail_settings', text='', icon='PREFERENCES')
@@ -220,6 +310,9 @@ class BEKKAN_PT_material_detail_settings(bpy.types.Panel):
         row = self.layout.row()
         row.enabled = settings.use_image_prefix
         row.prop(settings, 'image_prefix')
+        self.layout.prop(settings, 'asset_library_mode')
+        if settings.asset_library_mode == 'DIRECTORY':
+            self.layout.prop(settings, 'library_root')
         self.layout.prop(settings, 'normal_asset_file')
 
 

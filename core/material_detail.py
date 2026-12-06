@@ -7,6 +7,7 @@ import bpy
 
 from .material_detail_lib import color, channels
 from . import material_detail_normal_asset as normal_asset
+from . import material_detail_registered as registered
 from . import material_detail_layout as detail_layout
 from .shader_tools import current_material_tree
 from .material_detail_assets import catalog as asset_catalog, IMAGE_EXTENSIONS
@@ -26,13 +27,60 @@ class MaterialDetailImageVisn(bpy.types.PropertyGroup):
 
 class MaterialDetailAssetVisn(bpy.types.PropertyGroup):
     path: bpy.props.StringProperty()
+    registered_info: bpy.props.StringProperty()
+    detail_asset_json: bpy.props.StringProperty(
+        description='供 Agent 读取的逐图 JSON；旧版资产为空',
+        get=lambda entry: json.loads(entry.registered_info)['record'] if entry.registered_info else '')
+    preview_path: bpy.props.StringProperty()
 
 
-def scan_assets(settings):
+def browser_library(context):
+    """读取当前屏幕中的 Asset Browser；同屏多个浏览器时使用面积最大的一个。"""
+    screen = getattr(context, 'screen', None)
+    browsers = [area for area in screen.areas if area.type == 'FILE_BROWSER'
+                and area.ui_type == 'ASSETS' and area.spaces.active.params] if screen else []
+    if not browsers:
+        return 'ALL'
+    area = max(browsers, key=lambda area: area.width * area.height)
+    return area.spaces.active.params.asset_library_reference
+
+
+def scan_assets(settings, context=None, library_reference=None):
+    context = context or bpy.context
+    reference = library_reference if library_reference is not None else browser_library(context)
     settings.asset_files.clear()
     settings.asset_json_files = '[]'
     settings.library_error = ''
+    settings.asset_scan_done = True
+    settings.scanned_library = reference
+    if settings.asset_library_mode == 'FOLLOW':
+        errors = []
+        seen = set()
+        libraries = context.preferences.filepaths.asset_libraries
+        selected = libraries if reference == 'ALL' else (libraries.get(reference),)
+        for lib in selected:
+            if not lib or not getattr(lib, 'enabled', True) or not lib.path:
+                continue
+            try:
+                for info in registered.entries(lib, image_prefix(settings)):
+                    # 远程与本地可能存有同一张图，组名、路径和缩略图都可能不同。
+                    identity = info.get('digest', '').casefold() or info['path']
+                    if identity in seen:
+                        continue
+                    thumb = registered.preview(info, lib)
+                    seen.add(identity)
+                    entry = settings.asset_files.add()
+                    entry.name, entry.path = info['label'], info['path']
+                    entry.registered_info = json.dumps(info, ensure_ascii=False)
+                    entry.preview_path = thumb
+            except (ValueError, OSError, KeyError, TypeError, RuntimeError) as error:
+                errors.append(f'{lib.name}: {error}')
+        settings.library_error = '；'.join(errors)
+        if settings.asset_path not in {entry.path for entry in settings.asset_files}:
+            settings.asset_path = ''
+        return
     if not settings.library_root:
+        settings.asset_path = ''
         return
     try:
         result = asset_catalog(bpy.path.abspath(settings.library_root), image_prefix(settings))
@@ -46,8 +94,17 @@ def scan_assets(settings):
         settings.library_error = str(error)
 
 
-def _library_changed(settings, _context):
-    scan_assets(settings)
+def _library_changed(settings, context):
+    # 继续兼容给 library_root 赋值的脚本。磁盘里已有目录不会激活手动模式。
+    mode = 'DIRECTORY' if settings.library_root else 'FOLLOW'
+    if settings.asset_library_mode != mode:
+        settings.asset_library_mode = mode
+    else:
+        scan_assets(settings, context)
+
+
+def _library_mode_changed(settings, context):
+    scan_assets(settings, context)
 
 
 def image_prefix(settings):
@@ -64,11 +121,16 @@ def current_candidate(settings):
 
 
 def _filter_changed(settings, context):
-    scan_assets(settings)
+    scan_assets(settings, context)
     if settings.image_a and not image_visible(settings, settings.image_a.name):
         settings.image_a, settings.borrow_a = None, True
     if getattr(context, 'area', None):
         context.area.tag_redraw()
+
+
+def _source_changed(settings, context):
+    if settings.image_source == 'ASSET':
+        scan_assets(settings, context)
 
 
 class MaterialDetailSettingsVisn(bpy.types.PropertyGroup):
@@ -91,10 +153,16 @@ class MaterialDetailSettingsVisn(bpy.types.PropertyGroup):
     gallery_active: bpy.props.IntProperty(default=0, min=0)
     image_source: bpy.props.EnumProperty(name='来源', items=[
         ('CURRENT', '当前文件', '浏览当前文件图片；默认借原图，无原图时保留原值并创建空图片槽'),
-        ('ASSET', '资产库', '浏览资产目录，添加时才载入选中的图片；JSON分析由Shader Agent负责')])
+        ('ASSET', '资产库', '浏览资产目录，添加时才载入选中的图片；JSON分析由Shader Agent负责')], update=_source_changed)
+    asset_library_mode: bpy.props.EnumProperty(name='读取来源', items=[
+        ('FOLLOW', '跟随资产浏览器', '使用同屏 Asset Browser 当前选中的已注册库'),
+        ('DIRECTORY', '自选图片目录', '读取指定文件夹里的独立图片和 JSON')],
+        default='FOLLOW', update=_library_mode_changed)
+    scanned_library: bpy.props.StringProperty(options={'SKIP_SAVE', 'HIDDEN'})
     library_root: bpy.props.StringProperty(name='资产目录', subtype='DIR_PATH',
         options={'PATH_SUPPORTS_BLEND_RELATIVE'}, update=_library_changed,
         description='包含图片和JSON的目录。只建立文件索引，不导入图片或修改JSON')
+    asset_scan_done: bpy.props.BoolProperty(options={'SKIP_SAVE', 'HIDDEN'})
     asset_files: bpy.props.CollectionProperty(type=MaterialDetailAssetVisn, options={'HIDDEN'})
     asset_path: bpy.props.StringProperty(options={'HIDDEN'})
     asset_json_files: bpy.props.StringProperty(default='[]', options={'HIDDEN'})
@@ -351,7 +419,8 @@ def request(material, operation_id=None, image=None, image_path=None, channel=No
         if len(images) > 1:
             raise ValueError('原通道没有唯一可借用的图片，请手动选择候选图')
         candidate = images[0] if images else None
-    if path:
+    entry = next((e for e in settings.asset_files if e.registered_info and e.path == str(path)), None) if path else None
+    if path and not entry:
         path = Path(bpy.path.abspath(str(path))).resolve()
         if not path.is_file() or path.suffix.lower() not in IMAGE_EXTENSIONS:
             raise ValueError('资产图片不存在或格式不支持')
@@ -610,7 +679,12 @@ def apply(material, operation_id=None, image=None, image_path=None, channel=None
             layers = config['layers'] if kind == 'COLOR' else [layer for item in config['channels'] for layer in item['layers']]
             path = next((layer.get('image_path') for layer in layers if layer.get('image_path')), None)
             if path:
-                candidate, created = _load_asset(path, True)
+                entry = next((e for e in material.material_detail_visn.asset_files
+                              if e.path == path and e.registered_info), None)
+                if entry:
+                    candidate, created = registered.load(json.loads(entry.registered_info))
+                else:
+                    candidate, created = _load_asset(path, True)
                 created_image = candidate if created else None
                 kind, config, result = plan(material, config['operation_id'], candidate, channel=channel)
             layers = config['layers'] if kind == 'COLOR' else [layer for item in config['channels'] for layer in item['layers']]
