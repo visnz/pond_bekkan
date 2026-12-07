@@ -210,6 +210,7 @@ class BEKKAN_PT_decals(bpy.types.Panel):
         sync_tree(scene)
         layout.template_list('BEKKAN_UL_decals','',scene,'bekkan_decal_rows',scene,'bekkan_decal_tree_index',rows=7)
         layout.label(text='投影材质')
+        layout.operator('material.import_fab_decal_visn', icon='IMPORT')
         layout.template_list('BEKKAN_UL_decal_materials','',bpy.data,'materials',scene,'bekkan_decal_mat_index',rows=3)
 
 

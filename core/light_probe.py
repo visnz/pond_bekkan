@@ -1,5 +1,6 @@
 # 别馆灯光合成：相机角点体积探针、EV 吸光体、隐形遮光板、探针烘焙及材质渐变空物体。
 import bpy
+import math
 import re
 from mathutils import Matrix, Vector
 
@@ -94,13 +95,13 @@ def _blocker_material():
 
 
 def create_invisible_blocker(context):
-    """沿用中心约束灯光的世界原点均值与父级跟踪方式，不改变当前选择。"""
+    """在活跃集合创建空物体和遮光板，按所选物体世界原点均值确定中心。"""
     selected = tuple(context.selected_objects)
     if not selected:
         raise ValueError('请先选中用于确定中心的物体')
-    collection = context.scene.collection
+    collection = context.view_layer.active_layer_collection.collection
     if not collection.is_editable:
-        raise ValueError('当前场景根集合不可编辑')
+        raise ValueError('当前活跃集合不可编辑')
     context.view_layer.update()
     center = centro_global(selected)
     control = plane = mesh = material = None
@@ -146,6 +147,113 @@ def create_invisible_blocker(context):
             bpy.data.materials.remove(material)
         raise
     return control, plane
+
+
+def _tyndall_light(context):
+    if context.scene is None or context.mode != 'OBJECT':
+        raise ValueError('请在物体模式下选中灯光')
+    light = context.active_object
+    if light is None or light.type != 'LIGHT' or light not in context.selected_objects:
+        raise ValueError('请将选中的灯光设为活跃对象')
+    return light
+
+
+def _tyndall_material(light_name):
+    material = bpy.data.materials.new(light_name + '_丁达尔体积')
+    try:
+        material.use_nodes = True
+        tree = material.node_tree
+        tree.nodes.clear()
+        coordinate = tree.nodes.new('ShaderNodeTexCoord')
+        coordinate.location = (-1280, 0)
+        coordinate.width = 180
+        mapping = tree.nodes.new('ShaderNodeMapping')
+        mapping.location = (-1020, 0)
+        mapping.width = 190
+        mapping.vector_type = 'POINT'
+        mapping.inputs['Scale'].default_value = (10, 1, 1)
+        noise = tree.nodes.new('ShaderNodeTexNoise')
+        noise.location = (-750, 0)
+        noise.width = 190
+        noise.noise_dimensions = '3D'
+        if hasattr(noise, 'noise_type'):
+            noise.noise_type = 'FBM'
+        if hasattr(noise, 'normalize'):
+            noise.normalize = True
+        for name, value in (('Scale', 3), ('Detail', 10), ('Roughness', 0.5),
+                            ('Lacunarity', 2), ('Distortion', 0)):
+            noise.inputs[name].default_value = value
+        contrast = tree.nodes.new('ShaderNodeBrightContrast')
+        contrast.location = (-480, 0)
+        contrast.width = 190
+        contrast.inputs['Brightness'].default_value = 0
+        contrast.inputs['Contrast'].default_value = 5
+        density = tree.nodes.new('ShaderNodeMapRange')
+        density.location = (-210, 0)
+        density.width = 190
+        density.data_type = 'FLOAT'
+        density.interpolation_type = 'LINEAR'
+        density.clamp = True
+        for name, value in (('From Min', 0), ('From Max', 1), ('To Min', 0), ('To Max', 0.03)):
+            density.inputs[name].default_value = value
+        scatter = tree.nodes.new('ShaderNodeVolumeScatter')
+        scatter.location = (60, 0)
+        scatter.width = 190
+        scatter.inputs['Density'].default_value = 0.02
+        output = tree.nodes.new('ShaderNodeOutputMaterial')
+        output.location = (330, 0)
+        tree.links.new(coordinate.outputs['Object'], mapping.inputs['Vector'])
+        tree.links.new(mapping.outputs['Vector'], noise.inputs['Vector'])
+        tree.links.new(noise.outputs['Factor'], contrast.inputs['Color'])
+        tree.links.new(contrast.outputs['Color'], density.inputs['Value'])
+        tree.links.new(density.outputs['Result'], scatter.inputs['Density'])
+        tree.links.new(scatter.outputs['Volume'], output.inputs['Volume'])
+    except Exception:
+        bpy.data.materials.remove(material)
+        raise
+    return material
+
+
+def create_tyndall_cone(context):
+    """尖端为局部原点，沿灯光-Z展开；不使用父级逆矩阵补偿来隐藏PSR。"""
+    light = _tyndall_light(context)
+    collection = context.view_layer.active_layer_collection.collection
+    if not collection.is_editable:
+        raise ValueError('当前活跃集合不可编辑')
+    obj = mesh = material = None
+    try:
+        segments = 32
+        # 半径1、长度2的封闭圆锥。尖端保持在(0,0,0)，方便按灯光空间缩放。
+        vertices = [(0, 0, 0)] + [(math.cos(2 * math.pi * i / segments),
+                    math.sin(2 * math.pi * i / segments), -2) for i in range(segments)]
+        faces = [(0, i + 1, (i + 1) % segments + 1) for i in range(segments)]
+        faces.append(tuple(range(segments, 0, -1)))
+        mesh = bpy.data.meshes.new('丁达尔光柱包围体')
+        mesh.from_pydata(vertices, [], faces)
+        mesh.update()
+        obj = bpy.data.objects.new(light.name + '_丁达尔光柱', mesh)
+        collection.objects.link(obj)
+        obj.parent = light
+        obj.matrix_parent_inverse = Matrix.Identity(4)
+        obj.matrix_basis = Matrix.Identity(4)
+        obj.display_type = 'WIRE'
+        if hasattr(obj, 'visible_shadow'):
+            obj.visible_shadow = False
+        material = _tyndall_material(light.name)
+        mesh.materials.append(material)
+        space = context.space_data
+        if space and space.type == 'VIEW_3D' and space.local_view:
+            obj.local_view_set(space, True)
+        context.view_layer.update()
+    except Exception:
+        if obj is not None:
+            bpy.data.objects.remove(obj, do_unlink=True)
+        if mesh is not None:
+            bpy.data.meshes.remove(mesh)
+        if material is not None:
+            bpy.data.materials.remove(material)
+        raise
+    return obj
 
 
 def _camera_for_context(context):
@@ -410,6 +518,38 @@ class OBJECT_OT_create_invisible_blocker_visn(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class OBJECT_OT_create_tyndall_cone_visn(bpy.types.Operator):
+    bl_idname = 'object.create_tyndall_cone_visn'
+    bl_label = '添加丁达尔光柱包围体'
+    bl_description = (
+        '为活跃灯光添加尖端原点的封闭圆锥，沿灯光本地-Z展开并挂在灯光下，局部位置/旋转为0、缩放为1。'
+        '缩放XY调整宽度、Z调整长度；Wire显示、关闭Shadow，独立噪声体积材质密度0–0.03'
+    )
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        try:
+            _tyndall_light(context)
+            return True
+        except ValueError as exc:
+            cls.poll_message_set(str(exc))
+            return False
+
+    def execute(self, context):
+        try:
+            obj = create_tyndall_cone(context)
+        except Exception as exc:
+            self.report({'ERROR'}, f'创建丁达尔光柱包围体失败：{exc}')
+            return {'CANCELLED'}
+        for selected in list(context.selected_objects):
+            selected.select_set(False)
+        obj.select_set(True)
+        context.view_layer.objects.active = obj
+        self.report({'INFO'}, '已创建丁达尔光柱；缩放XY调整宽度、Z调整长度，噪声密度上限0.03')
+        return {'FINISHED'}
+
+
 class OBJECT_OT_bake_ev_absorbers_visn(bpy.types.Operator):
     bl_idname = 'object.bake_ev_absorbers_visn'
     bl_label = '烘焙吸光体'
@@ -646,6 +786,7 @@ _classes = (
     CAMERA_OT_align_volume_probe_visn,
     OBJECT_OT_create_ev_absorber_visn,
     OBJECT_OT_create_invisible_blocker_visn,
+    OBJECT_OT_create_tyndall_cone_visn,
     OBJECT_OT_bake_ev_absorbers_visn,
     OBJECT_OT_create_gradient_empty_visn,
 )

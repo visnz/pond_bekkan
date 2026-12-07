@@ -9,6 +9,7 @@ import bpy
 from bpy.props import BoolProperty, StringProperty
 
 from .shader_tools import current_material_tree, _layout_level, _node_size
+from . import fab_decal
 
 
 ROLES = ("basecolor", "roughness", "specular", "normal", "displacement", "ao")
@@ -20,15 +21,18 @@ MAP_PATTERN = re.compile(
     r"normal(?:[_\-\s]?(?:opengl|directx|ogl|gl|dx))?|displacement|height|"
     r"specular|spec|roughness|rough|ambient[_\-\s]?occlusion|ao)(?=$|[_\-\s.])", re.I)
 RESOLUTION_PATTERN = re.compile(r"(?:^|[_\-\s.])(\d+)k(?=$|[_\-\s.])", re.I)
+OPACITY_PATTERN = re.compile(r"(?:^|[_\-\s.])(opacity|alpha|mask)(?=$|[_\-\s.])", re.I)
 
 
-def _parse_texture(path):
+def _parse_texture(path, *, include_opacity=False):
     if path.suffix.lower() not in EXTENSIONS:
         return None
     matches = list(MAP_PATTERN.finditer(path.stem))
+    if include_opacity:
+        matches.extend(OPACITY_PATTERN.finditer(path.stem))
     if not matches:
         return None
-    match = matches[-1]
+    match = max(matches, key=lambda item: item.start())
     token = re.sub(r"[_\-\s]", "", match.group(1).lower())
     if token.startswith("normal"):
         role = "normal"
@@ -40,6 +44,8 @@ def _parse_texture(path):
         role = "roughness"
     elif token in {"spec", "specular"}:
         role = "specular"
+    elif token in {"opacity", "alpha", "mask"}:
+        role = "opacity"
     else:
         role = "ao"
     size_match = RESOLUTION_PATTERN.search(path.stem) or RESOLUTION_PATTERN.search(path.parent.name)
@@ -53,20 +59,20 @@ def _parse_texture(path):
     return role, family, resolution, directx, normal_priority
 
 
-def discover_textures(directory):
+def discover_textures(directory, *, include_opacity=False):
     folder = Path(directory).expanduser().resolve()
     if not folder.is_dir():
         raise ValueError("请选择已解压的 Fab 贴图文件夹")
     candidates = list(folder.iterdir())
     # 也接受仅包含 2K/4K 等子目录的父文件夹；不递归扫整个资产库。
-    if not any(_parse_texture(p) for p in candidates if p.is_file()):
+    if not any(_parse_texture(p, include_opacity=include_opacity) for p in candidates if p.is_file()):
         candidates = [p for child in sorted(folder.iterdir()) if child.is_dir()
                       and not child.name.startswith(".") for p in child.iterdir()]
     groups = defaultdict(dict)
     for path in sorted(candidates):
         if not path.is_file():
             continue
-        parsed = _parse_texture(path)
+        parsed = _parse_texture(path, include_opacity=include_opacity)
         if parsed is None:
             continue
         role, family, resolution, directx, normal_priority = parsed
@@ -298,7 +304,9 @@ class MATERIAL_OT_import_fab_visn(bpy.types.Operator):
 
 def register():
     bpy.utils.register_class(MATERIAL_OT_import_fab_visn)
+    fab_decal.register()
 
 
 def unregister():
+    fab_decal.unregister()
     bpy.utils.unregister_class(MATERIAL_OT_import_fab_visn)

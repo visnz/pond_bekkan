@@ -81,8 +81,8 @@ try:
     control, plane = create()
     close(control.location, center)
     close(plane.matrix_world.translation, center)
-    assert set(plane.users_collection) == {scene.collection}
-    assert set(control.users_collection) == {scene.collection}
+    assert set(plane.users_collection) == {collection.collection}
+    assert set(control.users_collection) == {collection.collection}
     assert collection == bpy.context.view_layer.active_layer_collection
     assert scene.cursor.location == cursor and scene.camera == camera and scene.render.engine == engine
     assert all(obj.matrix_world == matrix for obj, matrix in originals.items())
@@ -96,14 +96,26 @@ try:
     bpy.context.view_layer.update()
     close(plane.matrix_world.translation - before_move, (2, 1, -3))
 
+    # 选中的目标仍在原集合；新对象应进入活跃的嵌套集合。
+    outer = bpy.data.collections.new('Blocker Active Parent')
+    nested = bpy.data.collections.new('Blocker Active Nested')
+    scene.collection.children.link(outer)
+    outer.children.link(nested)
+    bpy.context.view_layer.update()
+    active_nested = bpy.context.view_layer.layer_collection.children[outer.name].children[nested.name]
+    bpy.context.view_layer.active_layer_collection = active_nested
     choose(target, other)
     second_control, second = create()
+    assert set(second.users_collection) == set(second_control.users_collection) == {nested}
+    assert bpy.context.view_layer.active_layer_collection == active_nested
     assert second.data != plane.data and second.parent != plane.parent
     assert second.active_material == plane.active_material
     original_material = plane.active_material
     original_material.node_tree.nodes.new('ShaderNodeBsdfDiffuse')
+    bpy.context.view_layer.active_layer_collection = bpy.context.view_layer.layer_collection
     choose(target)
-    _, third = create()
+    third_control, third = create()
+    assert set(third.users_collection) == set(third_control.users_collection) == {scene.collection}
     assert third.active_material != original_material and len(original_material.node_tree.nodes) == 2
 
     choose(target)
@@ -128,6 +140,8 @@ try:
     icons = bpy.types.UILayout.bl_rna.functions['prop'].parameters['icon'].enum_items
     calls = []
     class Layout:
+        def column(self, **kwargs):
+            return self
         def operator(self, idname, **kwargs):
             assert kwargs.get('icon') in icons
             calls.append(idname)

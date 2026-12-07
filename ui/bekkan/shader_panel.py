@@ -30,6 +30,7 @@ class BEKKAN_PT_shader_scripts(bpy.types.Panel):
         material_mode = current_material_tree(context) is not None
         if material_mode:
             layout.operator('material.import_fab_visn', text='导入Fab材质', icon='IMPORT')
+            layout.operator('material.import_fab_decal_visn', icon='IMPORT')
             layout.operator('node.arrange_material_visn', text='整理', icon='NODETREE')
             layout.operator('node.selected_images_non_color_visn', text='图片转Non-Color', icon='IMAGE_DATA')
             layout.operator('analyzer.fix_normal_colorspace_visn', text='修复全局法线Non-Color', icon='NODE_MATERIAL')

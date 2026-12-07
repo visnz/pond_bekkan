@@ -6,6 +6,7 @@ import bmesh
 import bpy
 from bpy.app.handlers import persistent
 from mathutils import Matrix
+from . import decal_trace
 
 FLAG = "decal_projector"
 BASE = "bekkan_decal_base"
@@ -232,7 +233,9 @@ def flatten_legacy_look(mat):
 
 @persistent
 def upgrade_looks(*_):
-    for tree in bpy.data.node_groups:
+    for tree in list(bpy.data.node_groups):
+        if tree.bl_idname=='ShaderNodeTree' and tree.get(DUAL_PROJECTION):
+            decal_trace.ensure_trace_routes(tree)
         if tree.bl_idname=='ShaderNodeTree' and (tree.get(GROUP) or tree.name.startswith('DecalsUV')):
             localize_projection(tree)
     for mat in bpy.data.materials:
@@ -254,6 +257,9 @@ def base_material():
                 and any(n.type == 'GROUP' and n.node_tree and n.node_tree.get(DUAL_PROJECTION)
                         for n in mat.node_tree.nodes) and projection_material(mat)):
             flatten_legacy_look(mat)
+            for node in mat.node_tree.nodes:
+                if node.type=='GROUP' and node.node_tree:
+                    decal_trace.ensure_trace_routes(node.node_tree)
             return mat
     with bpy.data.libraries.load(str(Path(__file__).with_name('decal_base.blend'))) as (_, dst):
         dst.materials = ['Decal · 基础']
@@ -264,6 +270,7 @@ def base_material():
     for n in mat.node_tree.nodes:
         if n.type == 'GROUP' and n.node_tree and projection_interface(n.node_tree):
             n.node_tree[GROUP] = True
+            decal_trace.ensure_trace_routes(n.node_tree)
     return mat
 
 
@@ -320,6 +327,8 @@ def create_box(scene):
     mesh.materials.append(mat)
     obj = bpy.data.objects.new("Decal", mesh)
     obj['bekkan_decal_box'] = True
+    if hasattr(obj,'visible_shadow'):
+        obj.visible_shadow = False
     obj.show_axis = True
     lock_box(obj, scene)
     obj.show_wire = True
