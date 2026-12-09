@@ -406,7 +406,8 @@ class ANALYZER_OT_fix(bpy.types.Operator):
 class ANALYZER_OT_downscale(bpy.types.Operator):
     """贴图强制压缩：把大贴图数据等比缩小并打包进 .blend（EEVEE 也能用）。
 
-    多步骤向导弹窗（灯光合成面板/工程分析共用同一入口）：
+    旧版全工程向导仅保留内部兼容；新入口在Shader面板，只处理所选图片。
+    本向导步骤：
       0) 检测报告：N 张 >4K / M 张 >2K
       1) 保存提示（工程脏/未保存时）：先保存才能运行
       2) 选项：「覆盖原图 / 备份在文件旁边」+「钳制到 4K / 2K」（附耗时提示）
@@ -416,7 +417,7 @@ class ANALYZER_OT_downscale(bpy.types.Operator):
     bl_idname = "analyzer.downscale_textures_visn"
     bl_label = "贴图强制压缩"
     bl_description = "把大贴图数据等比缩小并打包进 .blend（含保存/覆盖确认）"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER', 'UNDO', 'INTERNAL'}
 
     mode: EnumProperty(
         name="处理方式",

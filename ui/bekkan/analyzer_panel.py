@@ -277,11 +277,7 @@ class VIEW3D_PT_analyze_visn(bpy.types.Panel):
                 op.key = item.key
                 op.option = "2048"
                 box.separator()
-            # 破坏性缩小走统一的「贴图强制压缩」向导（EEVEE 没有钳制时唯一出路）
-            box.label(text="直接压缩贴图数据（破坏性，含保存/覆盖确认）：",
-                      icon=_icon('INFO'))
-            box.operator("analyzer.downscale_textures_visn",
-                         text="贴图强制压缩…", icon=_icon('IMAGE'))
+            box.label(text="按需缩小贴图：在Shader面板选图后使用2K/1K压缩。", icon=_icon('INFO'))
         elif item.key == "MAT.normal_map_colorspace":
             op = layout.operator("analyzer.fix_visn",
                                  text="全部改成 Non-Color", icon='CHECKMARK')

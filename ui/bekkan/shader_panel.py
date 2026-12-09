@@ -33,6 +33,9 @@ class BEKKAN_PT_shader_scripts(bpy.types.Panel):
             layout.operator('material.import_fab_decal_visn', icon='IMPORT')
             layout.operator('node.arrange_material_visn', text='整理', icon='NODETREE')
             layout.operator('node.selected_images_non_color_visn', text='图片转Non-Color', icon='IMAGE_DATA')
+            sizes = layout.row(align=True)
+            sizes.operator('node.downscale_selected_images_visn', text='贴图压缩 2K', icon='IMAGE_DATA').size = '2048'
+            sizes.operator('node.downscale_selected_images_visn', text='1K', icon='IMAGE_DATA').size = '1024'
             layout.operator('analyzer.fix_normal_colorspace_visn', text='修复全局法线Non-Color', icon='NODE_MATERIAL')
             layout.operator('node.select_unrelated_shader_nodes_visn', text='选中无关输出节点', icon='RESTRICT_SELECT_OFF')
             layout.operator('node.labels_to_names_visn')

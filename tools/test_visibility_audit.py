@@ -71,6 +71,18 @@ keyword_collection = collection('BBB Helpers')
 keyword_collection.hide_render = True
 keyword_nested = collection('Helper Descendant', keyword_collection)
 keyword_child = mesh('Keyword Collection Child', keyword_nested)
+empty_objects = []
+for name, col in (('Empty Render Only', scene.collection),
+                  ('AAA Empty Helper', scene.collection), ('Empty Collection Child', render_collection)):
+    obj = bpy.data.objects.new(name, None)
+    col.objects.link(obj)
+    empty_objects.append(obj)
+empty_objects[0].hide_viewport = True
+empty_objects[1].hide_render = True
+# 仅跳过Empty本身；其下的实际网格仍需正常检查。
+empty_mesh_child = mesh('Mesh Under Empty')
+empty_mesh_child.parent = empty_objects[1]
+empty_mesh_child.hide_render = True
 other_scene = bpy.data.scenes.new('Separate Project Settings')
 other_mesh = bpy.data.objects.new('Other Scene Mismatch', bpy.data.meshes.new('Other Scene Mismatch'))
 other_scene.collection.objects.link(other_mesh)
@@ -79,7 +91,7 @@ scene.visibility_audit.exclusions = ' aaa, BBB ,aaa， '
 other_scene.visibility_audit.exclusions = 'ccc'
 
 expected = {viewport_only, render_only, eye_hidden, render_child, nested_child,
-            view_child, layer_hidden_child}
+            view_child, layer_hidden_child, empty_mesh_child}
 layer.update()
 before = {o: (o.hide_viewport, o.hide_render, o.hide_select) for o in scene.objects}
 selection = set(bpy.context.selected_objects)
@@ -88,6 +100,8 @@ assert bpy.ops.view3d.check_visibility_visn() == {'FINISHED'}
 props = scene.visibility_audit
 assert {i.object for i in props.results} == expected, [(i.object.name, i.reason) for i in props.results]
 assert props.ignored_absorbers == 2 and props.ignored_keywords == 2
+assert all(item.object.type != 'EMPTY' for item in props.results)
+assert props.checked == sum(obj.type != 'EMPTY' for obj in scene.objects) - 4
 assert {o: (o.hide_viewport, o.hide_render, o.hide_select) for o in scene.objects} == before
 assert set(bpy.context.selected_objects) == selection and layer.objects.active == active
 for item in props.results:

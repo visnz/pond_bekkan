@@ -13,6 +13,7 @@ STATE = ('Origin', 'Remaining', 'Position', 'Normal', 'Valid')
 ANGLE_VERSION = '_bekkan_decal_angle_limit'
 ANGLE_SOCKET = '最大投影夹角'
 RANGE_VERSION = '_bekkan_decal_parameter_ranges'
+DISTANCE_VERSION = '_bekkan_decal_projection_distance'
 RANGES = (
     ('边缘衰减','Falloff',0.0,0.99,
      '沿贴花盒Z深度，在上下边界渐隐。调大：淡出区更窄；调小：淡出区更宽。0.9表示最后约10%的深度渐隐。'),
@@ -117,6 +118,7 @@ def ensure_trace_routes(projection):
         projection[VERSION] = 1
         ensure_angle_limit(projection)
         ensure_parameter_ranges(projection)
+        ensure_projection_distance(projection)
         return {'node':node,'options':options,'budget':selected}
     except Exception:
         _assign(node,original)
@@ -254,3 +256,95 @@ def ensure_parameter_ranges(projection):
                         changes.append((tree.name,node.name,name,socket.default_value,value))
                         socket.default_value = value
     return changes
+
+
+def ensure_projection_distance(projection):
+    """按投射盒的世界尺寸覆盖最长视线；仍只接受盒内接收面，不增加求交次数。"""
+    if projection.get(DISTANCE_VERSION) == 1:
+        return
+    receiver = receiver_node(projection)
+    rays = [n for n in projection.nodes if n.bl_idname == 'ShaderNodeRaycast']
+    outputs = [n for n in projection.nodes if n.type == 'GROUP_OUTPUT' and n.is_active_output]
+    if receiver is None or len(rays) != 1 or len(outputs) != 1:
+        raise ValueError('无法确认贴花双引擎的求交距离接线')
+    target = outputs[0].inputs.get('不透明度遮罩') or outputs[0].inputs.get('OpacityMultiply')
+    if target is None or not target.is_linked:
+        raise ValueError('贴花投影缺少不透明度输出')
+    # 从 Cycles 的有效接收位置追踪现有世界→局部坐标转换，不依赖可改名的节点名。
+    position = next((link.to_node for link in receiver.outputs['Hit Position'].links
+                     if link.to_node.bl_idname == 'ShaderNodeVectorTransform'
+                     and link.to_node.vector_type == 'POINT'
+                     and link.to_node.convert_from == 'WORLD'
+                     and link.to_node.convert_to == 'OBJECT'), None)
+    if position is None:
+        raise ValueError('未找到贴花接收面的局部坐标')
+    previous = target.links[0].from_socket
+    lengths = [receiver.inputs['Length'], rays[0].inputs['Length']]
+    if any(s.is_linked for s in lengths):
+        return  # 不接管用户已有的距离控制，也不阻止其余旧版迁移。
+    created = []
+    try:
+        frame = projection.nodes.new('NodeFrame')
+        created.append(frame)
+        frame.name, frame.label = 'Decal Ray Range', '自动投影距离 · 仅接收盒内表面'
+        frame.use_custom_color, frame.color = True, (.16, .23, .30)
+        frame.location = (-1100, -1100)
+
+        def new(kind, label, x, y):
+            node = projection.nodes.new(kind)
+            created.append(node)
+            node.parent, node.label, node.location = frame, label, (x, y)
+            node.width = 200
+            return node
+
+        extents = []
+        for index, axis in enumerate(((1, 0, 0), (0, 1, 0), (0, 0, 1))):
+            transform = new('ShaderNodeVectorTransform', '贴花世界尺寸 '+ 'XYZ'[index], 0, -index*200)
+            transform.vector_type, transform.convert_from, transform.convert_to = 'VECTOR', 'OBJECT', 'WORLD'
+            transform.inputs['Vector'].default_value = axis
+            length = new('ShaderNodeVectorMath', '世界半轴长度', 230, -index*200)
+            length.operation = 'LENGTH'
+            projection.links.new(transform.outputs[0], length.inputs[0])
+            extents.append(length.outputs['Value'])
+        xy = new('ShaderNodeMath', '半轴长度 X + Y', 460, 0)
+        xyz = new('ShaderNodeMath', '半轴长度 X + Y + Z', 690, 0)
+        for node in (xy, xyz):
+            node.operation = 'ADD'
+        distance = new('ShaderNodeMath', '覆盖盒内最长视线（含剪切）', 920, 0)
+        distance.operation = 'MULTIPLY_ADD'
+        distance.inputs[1].default_value, distance.inputs[2].default_value = 2, .001
+        for origin, dest in ((extents[0], xy.inputs[0]), (extents[1], xy.inputs[1]),
+                             (xy.outputs[0], xyz.inputs[0]), (extents[2], xyz.inputs[1]),
+                             (xyz.outputs[0], distance.inputs[0])):
+            projection.links.new(origin, dest)
+        # 标准投射盒为局部 [-1, 1]。半轴世界长度之和的两倍是任意盒内线段的上界，
+        # 非均匀缩放、旋转、父级剪切均成立；比固定 10m 更适合低机位和大场景。
+        for socket in lengths:
+            projection.links.new(distance.outputs[0], socket)
+
+        absolute = new('ShaderNodeVectorMath', '接收位置绝对值', 460, -650)
+        absolute.operation = 'ABSOLUTE'
+        outside = new('ShaderNodeVectorMath', '盒外超出量', 690, -650)
+        outside.operation = 'MAXIMUM'
+        outside.inputs[1].default_value = (1, 1, 1)
+        delta = new('ShaderNodeVectorMath', '离盒边界的超出距离', 920, -650)
+        delta.operation = 'DISTANCE'
+        delta.inputs[1].default_value = (1, 1, 1)
+        inside = new('ShaderNodeMath', '只接收盒内表面', 1150, -650)
+        inside.operation = 'LESS_THAN'
+        inside.inputs[1].default_value = .0001
+        mask = new('ShaderNodeMath', '投影遮罩 × 盒内范围', 1380, -650)
+        mask.operation = 'MULTIPLY'
+        for origin, dest in ((position.outputs[0], absolute.inputs[0]),
+                             (absolute.outputs[0], outside.inputs[0]),
+                             (outside.outputs[0], delta.inputs[0]),
+                             (delta.outputs['Value'], inside.inputs[0]),
+                             (previous, mask.inputs[0]), (inside.outputs[0], mask.inputs[1]),
+                             (mask.outputs[0], target)):
+            projection.links.new(origin, dest)
+        projection[DISTANCE_VERSION] = 1
+    except Exception:
+        for node in reversed(created):
+            projection.nodes.remove(node)
+        projection.links.new(previous, target)
+        raise

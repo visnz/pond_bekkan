@@ -46,6 +46,8 @@ def collect_mismatches(scene, view_layer, exclusions=''):
     results = []
     counts = {'checked': 0, 'absorbers': 0, 'keywords': 0}
     for obj in sorted(scene.objects, key=lambda o: o.name.casefold()):
+        if obj.type == 'EMPTY':
+            continue
         if obj in absorbers:
             counts['absorbers'] += 1
             continue
@@ -105,7 +107,7 @@ class VisibilityAuditProperties(bpy.types.PropertyGroup):
 class VIEW3D_OT_check_visibility_visn(bpy.types.Operator):
     bl_idname = 'view3d.check_visibility_visn'
     bl_label = '检查视图 / 渲染可见性'
-    bl_description = '手动检查当前视图层的对象、集合继承及临时隐藏状态，排除吸光体和指定名称'
+    bl_description = '手动检查当前视图层的对象、集合继承及临时隐藏状态，排除空对象、吸光体和指定名称'
 
     @classmethod
     def poll(cls, context):

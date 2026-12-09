@@ -163,6 +163,9 @@ tree.links.remove(emission.inputs['Color'].links[0])
 angle=projection.copy()
 angle.name='Angle diagnostic copy'
 gate=next(n for n in angle.nodes if n.type=='MIX' and n.label=='超出夹角时隐藏')
+# 本段只测角度信号；诊断显示面在盒外，绕开独立的盒内位置门控。
+angle_output=next(n for n in angle.nodes if n.type=='GROUP_OUTPUT' and n.is_active_output)
+angle.links.new(gate.outputs[0],angle_output.inputs['不透明度遮罩'])
 for link in list(gate.inputs[2].links):
     angle.links.remove(link)
 gate.inputs[2].default_value=1

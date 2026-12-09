@@ -226,7 +226,8 @@ with bpy.context.temp_override(area=area, region=next(r for r in area.regions if
     shader_panel.BEKKAN_PT_shader_scripts.draw(SimpleNamespace(layout=layout), bpy.context)
     assert 'material.import_fab_visn' in layout.ops and 'analyzer.fix_normal_colorspace_visn' in layout.ops
     assert layout.ops[:2] == ['material.import_fab_visn', 'material.import_fab_decal_visn']
-    assert layout.labels[2:6] == ['整理', '图片转Non-Color', '修复全局法线Non-Color', '选中无关输出节点']
+    labels = [label for op, label in zip(layout.ops, layout.labels) if op != 'node.downscale_selected_images_visn']
+    assert labels[2:6] == ['整理', '图片转Non-Color', '修复全局法线Non-Color', '选中无关输出节点']
     layout = LayoutRecorder()
     light_panel.BEKKAN_PT_light_compose.draw(SimpleNamespace(layout=layout), bpy.context)
     assert 'material.import_fab_visn' not in layout.ops and 'analyzer.fix_normal_colorspace_visn' not in layout.ops
