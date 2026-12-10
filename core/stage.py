@@ -13,6 +13,7 @@ import bpy
 from mathutils import Vector
 
 from .hierarchy import centro_global
+from .empty_cleanup import remove_unused_empties
 
 
 _CAMERA_SPACE_KEY = '_pond_bekkan_camera_space_states'
@@ -93,7 +94,8 @@ class StageToggleCameraSpace(bpy.types.Operator):
 class DeleteEmptyNull(bpy.types.Operator):
     bl_idname = "object.delete_empty_null_visn"
     bl_label = "删除无内容的Empty"
-    bl_description = "删除场景中所有没有下级且没有数据的空物体，保护集合实例"
+    bl_description = ('清理全文件中无有效用途的空对象及空父级链；保留集合实例、相机焦点、'
+                      '节点/约束/驱动引用、动画、自定义属性和脚本控制器')
     bl_options = {"REGISTER", "UNDO"}
 
     @staticmethod
@@ -101,39 +103,12 @@ class DeleteEmptyNull(bpy.types.Operator):
         return getattr(obj, 'instance_type', None) == 'COLLECTION'
 
     def execute(self, context):
-        empties = [o for o in bpy.data.objects if o.type == 'EMPTY']
-        # 集合实例保留，其余默认待删
-        keep = {o: self.is_coll_instance(o) for o in empties}
-        # 直接含非空下级的保留
-        for o in empties:
-            if not keep[o]:
-                keep[o] = any(c.type != 'EMPTY' or self.is_coll_instance(c)
-                              for c in o.children)
-        # 计算空物体层级深度，自底向上：下级保留则上级也保留
-        depth = {}
-        for o in empties:
-            d, cur = 0, o
-            while cur.parent in empties:
-                cur = cur.parent
-                d += 1
-            depth[o] = d
-        for o in sorted(empties, key=depth.get, reverse=True):
-            if not keep[o]:
-                keep[o] = any(keep.get(c) for c in o.children)
-
-        doomed = [o for o in empties if not keep[o]]
-        for o in doomed:  # 先解除下级父子关系
-            for c in list(o.children):
-                c.parent = None
-        n = 0
-        for o in doomed:
-            try:
-                bpy.data.objects.remove(o, do_unlink=True)
-                n += 1
-            except ReferenceError:  # 对象可能已被删除
-                pass
-
-        self.report({'INFO'}, f"删除了 {n} 个无内容的空对象" if n else "没有找到需要删除的空对象")
+        try:
+            deleted, protected = remove_unused_empties()
+        except (RuntimeError, ReferenceError, TypeError) as exc:
+            self.report({'ERROR'}, f'空对象用途检查未完成，已停止清理：{exc}')
+            return {'CANCELLED'}
+        self.report({'INFO'}, f'删除 {deleted} 个无用途空对象；保留 {protected} 个控制/引用对象及父级')
         return {'FINISHED'}
 
 

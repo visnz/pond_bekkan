@@ -8,6 +8,7 @@ import re
 import bpy  # type: ignore
 import platform
 import subprocess
+from .empty_cleanup import mark_control_empty
 
 # 插件根目录（core/render_preset.py 上两级 = 包根）
 _ADDON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -157,6 +158,7 @@ class RENDER_OT_create_presets(Operator):
 
         for preset_name, params in presets:
             empty = bpy.data.objects.new(preset_name, None)
+            mark_control_empty(empty, 'render_preset')
             cam_coll.objects.link(empty)
             if empty != cam:
                 empty.parent = cam
@@ -164,6 +166,7 @@ class RENDER_OT_create_presets(Operator):
 
         # Create current settings display
         current_empty = bpy.data.objects.new("Current", None)
+        mark_control_empty(current_empty, 'render_preset_display')
         cam_coll.objects.link(current_empty)
         if current_empty != cam:
             current_empty.parent = cam
@@ -607,6 +610,7 @@ def update_current_settings_display(cam, scene, preset_name="HD"):
             bpy.data.objects.remove(obj, do_unlink=True)
 
     # 更新对象名称显示当前设置
+    mark_control_empty(current_obj, 'render_preset_display')
     current_obj.name = f"Current: {preset_name} [xy={render.resolution_x}x{render.resolution_y}@{render.resolution_percentage}%, sp={current_samples}, Rng={scene.frame_start}-{scene.frame_end}@{scene.frame_step}, {path_type}]"
 
 

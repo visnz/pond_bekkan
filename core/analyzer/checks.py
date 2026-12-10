@@ -9,6 +9,7 @@
 import bpy  # type: ignore
 from collections import Counter
 from mathutils import Vector  # type: ignore
+from ..empty_cleanup import classify_empty_objects
 
 from .model import (Finding, sort_results,
                     IMPACT_HIGH, IMPACT_MED, IMPACT_LOW,
@@ -392,17 +393,15 @@ def check_geonode_instances(context):
 
 
 def check_empty_objects(context):
-    empties = [o for o in _objects()
-               if o.type == 'EMPTY' and not o.children
-               and getattr(o, 'instance_type', None) != 'COLLECTION']
+    empties, _protected = classify_empty_objects()
     if len(empties) < 20:
         return None
     impact = IMPACT_HIGH if len(empties) > 200 else IMPACT_MED
     return Finding(
         "STRUCT.empty_objects", "存在过多无内容的空物体", len(empties),
         impact, EASE_ONE,
-        "无下级且无数据的空物体通常是遗留辅助对象，白白增加对象数量。",
-        "建议：使用「搭建类 → 删除无内容的Empty」一键清理（会自动保护集合实例）。",
+        "这些空对象及空父级链未检测到有效的数据引用、控制标记、动画或自定义属性。",
+        "建议：使用「搭建类 → 删除无内容的Empty」清理；会重新检查并保护实例、控制器和引用对象。",
         CATEGORY_STRUCTURE, [o.name for o in empties],
     )
 

@@ -5,6 +5,7 @@ import re
 from mathutils import Matrix, Vector
 
 from .hierarchy import centro_global
+from .empty_cleanup import mark_control_empty
 
 
 _ABSORBER_TAG = 'pond_bekkan_ev_absorber'
@@ -108,6 +109,7 @@ def create_invisible_blocker(context):
     created_material = False
     try:
         control = bpy.data.objects.new('隐形遮光板组', None)
+        mark_control_empty(control, 'invisible_blocker')
         collection.objects.link(control)
         control.location = center
         mesh = bpy.data.meshes.new('隐形遮光板')
@@ -364,6 +366,7 @@ def create_camera_volume_probe(context, camera):
     control = probe = data = None
     try:
         control = bpy.data.objects.new(f'{camera.name}_探针控制', None)
+        mark_control_empty(control, 'volume_probe')
         collection.objects.link(control)
         control.empty_display_type = 'ARROWS'
         control.empty_display_size = 0.5
@@ -670,6 +673,7 @@ def create_gradient_empty(context):
     created_nodes = []
     try:
         empty = bpy.data.objects.new(f'{target.name}_渐变控制', None)
+        mark_control_empty(empty, 'material_gradient')
         collection.objects.link(empty)
         empty.empty_display_type = 'SINGLE_ARROW'
         empty.empty_display_size = 1.0

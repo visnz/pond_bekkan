@@ -1,7 +1,7 @@
 # 别馆 Shader 脚本：只在当前材质的当前编辑层工作。
 from collections import defaultdict, deque
 import bpy
-from . import image_downscale
+from . import image_downscale, texture_resolution
 
 
 def current_material_tree(context):
@@ -361,9 +361,11 @@ def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
     image_downscale.register()
+    texture_resolution.register()
 
 
 def unregister():
+    texture_resolution.unregister()
     image_downscale.unregister()
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)

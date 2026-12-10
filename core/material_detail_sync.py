@@ -31,11 +31,12 @@ def _units(material):
                     and node.get(lib.ROLE) == role + '_mix'), None)
         if mix is None:
             raise ValueError('细化框缺少主混合节点：' + frame.name)
-        inlet = mix.inputs.get('法线 A') if mix.type == 'GROUP' else mix.inputs[1]
+        normal_base = unit['kind'] == 'DATA' and record['manifest']['config']['channels'][int(role.split('_')[1])].get('normal_base',False)
+        inlet = mix.inputs['Strength'] if normal_base else mix.inputs.get('法线 A') if mix.type == 'GROUP' else mix.inputs[1]
         # 原始Value/RGB是旧材质的起点，移植时改用目标材质的当前输入。
         seeds = {node for node in members if str(node.get(lib.ROLE, '')).startswith('original_')
                  and all(link.to_socket==inlet for output in node.outputs for link in output.links)}
-        pending, boundaries, visited = [inlet], [], set()
+        pending, boundaries, visited = ([] if normal_base else [inlet]), [], set()
         while pending:
             socket = pending.pop()
             if socket in visited:
@@ -60,7 +61,8 @@ def _units(material):
             layer = channel['layers'][int(parts[3])]
             default = record['manifest']['channels'][int(parts[1])].get('default')
         result[frame] = {**unit, 'members':members, 'inlet':inlet, 'mix':mix,
-                         'seeds':seeds, 'layer':layer, 'record':record, 'default':default}
+                         'seeds':seeds, 'layer':layer, 'record':record, 'default':default,
+                         'normal_base':normal_base}
     # 不把一个受管理层复制两遍；用户普通的嵌套Frame仍保留。
     if any(a != b and a in other['members'] for a in result for b, other in result.items()):
         raise ValueError('细化框互相嵌套，请先将各细化层放在同一级')
@@ -109,6 +111,8 @@ def _chains(material, shader):
             if channel == 'NORMAL' and output.type != 'VECTOR':
                 raise ValueError('法线细化框需要输出解码后的法线向量，才能独立同步')
             chain.append({**unit, 'output':output})
+            if unit.get('normal_base'):
+                break
             socket = unit['inlet']
             if socket.is_linked and socket.links[0].from_node in unit['members']:
                 break
@@ -139,7 +143,7 @@ def _replacement(material, chains):
                     raise ValueError('目标细化层存在其他外部引用，请使用追加或先整理连线')
                 seen.add(unit['frame'])
                 inlet = unit['inlet']
-                if inlet.is_linked and inlet.links[0].from_node not in unit['members']:
+                if not unit.get('normal_base') and inlet.is_linked and inlet.links[0].from_node not in unit['members']:
                     source = inlet.links[0].from_socket
                 else:
                     default = unit['default']
@@ -212,7 +216,10 @@ def _record(material, shader, channel, unit, nodes, target, source, default, bas
     else:
         entry['channel'] = 'Normal' if channel == 'NORMAL' else md._SOCKETS[channel]
         if channel == 'NORMAL':
-            entry.update(data_type='VECTOR', normal_group=mix.node_tree.name)
+            if unit.get('normal_base'):
+                entry.update(data_type='VECTOR',normal_base=True)
+            else:
+                entry.update(data_type='VECTOR', normal_group=mix.node_tree.name)
         config = lib._normalize({**base, 'channels':[entry], 'allow_untextured':True, 'skip_without_image':False})
         manifest = {'version':1, 'config':config, 'config_hash':lib._hash(config), 'skipped':[],
                     'channels':[{'index':0,'channel':entry['channel'],'target':md.color._socket_ref(target,False),
@@ -257,6 +264,11 @@ def synchronize(context, material, source, mode='APPEND'):
     if mode == 'REPLACE':
         previous = {key:value for key,value in _chains(material,shader).items() if key in chains}
         removed, changes = _replacement(material, previous)
+    for channel, target in targets.items():
+        if target.is_linked and any(unit.get('normal_base') for unit in chains[channel]['layers']):
+            replacement = next((change for change in changes if change[0] == target), None)
+            if replacement is None or replacement[1] is not None:
+                raise ValueError('来源包含基础法线接入，目标Normal需为空；已有法线请使用叠加细化层')
     old_nodes = set(tree.nodes)
     old_links = [(link.from_socket, link.to_socket) for link in tree.links]
     old_positions = {node:tuple(node.location) for node in tree.nodes}
@@ -292,6 +304,8 @@ def synchronize(context, material, source, mode='APPEND'):
             if membership[reverse[link.from_node]] != membership[reverse[link.to_node]]:
                 staging.links.remove(link)
         for unit in units:
+            if unit.get('normal_base'):
+                continue
             inlet = _socket(clones[unit['inlet'].node],unit['inlet'])
             for link in list(inlet.links):
                 staging.links.remove(link)
@@ -326,7 +340,7 @@ def synchronize(context, material, source, mode='APPEND'):
                 source_socket = target.links[0].from_socket if target.is_linked else None
                 default = md.color._plain(target.default_value)
                 basis = None
-                if channel=='NORMAL' and source_socket is None:
+                if channel=='NORMAL' and source_socket is None and not unit.get('normal_base'):
                     basis = tree.nodes.new('ShaderNodeNewGeometry')
                     basis.parent = frame
                     basis.label = '原始法线'
@@ -348,9 +362,10 @@ def synchronize(context, material, source, mode='APPEND'):
                 previous = md._existing(material,target)
                 if previous and not previous['error'] and md.verify(material,previous['kind'],previous['id'])['valid']:
                     neighbors.append((previous,md.color._socket_ref(target,False),md.color._socket_ref(inlet,False)))
-                md.channels._set_default(inlet,default)
-                if source_socket:
-                    tree.links.new(source_socket,inlet)
+                if not unit.get('normal_base'):
+                    md.channels._set_default(inlet,default)
+                    if source_socket:
+                        tree.links.new(source_socket,inlet)
                 tree.links.new(output,target)
                 token = _record(material,shader,channel,unit,nodes,target,source_socket,default,basis)
                 created.append(token)

@@ -100,7 +100,7 @@ try:
     assert not initial.hide_select
     assert initial.display_type == 'TEXTURED'
 
-    # 隐藏/集合禁选时不解锁、不扰动当前选择；有其他未禁选集合路径时允许。
+    # 隐藏/集合禁选时直接在大纲定位，保留显隐、禁选和当前选择。
     blocked_collection = bpy.data.collections.new('SelectionBlockedCollection')
     scene.collection.children.link(blocked_collection)
     blocked_collection.hide_select = True
@@ -109,7 +109,8 @@ try:
     bpy.context.view_layer.update()
     selected_before = set(bpy.context.selected_objects)
     display_before = blocked.display_type
-    assert action(blocked, 'EDIT') == {'CANCELLED'}
+    assert core.access_status(bpy.context, blocked)[0] == '集合禁选'
+    assert action(blocked, 'EDIT') == ({'CANCELLED'} if bpy.app.background else {'FINISHED'})
     assert blocked.hide_select and not blocked.bekkan_selection_adjusting
     assert set(bpy.context.selected_objects) == selected_before
     assert blocked.display_type == display_before, '激活失败不得改变显示方式'
@@ -119,9 +120,25 @@ try:
     assert blocked_collection.hide_select, '不得解锁整个集合'
     assert action(blocked, 'LOCK') == {'FINISHED'}
     blocked.hide_set(True)
-    assert action(blocked, 'EDIT') == {'CANCELLED'}
+    assert core.access_status(bpy.context, blocked)[0] == '隐藏'
+    assert action(blocked, 'EDIT') == ({'CANCELLED'} if bpy.app.background else {'FINISHED'})
     assert blocked.hide_select and blocked.hide_get()
     blocked.hide_set(False)
+
+    excluded_collection = bpy.data.collections.new('Excluded Collection')
+    scene.collection.children.link(excluded_collection)
+    excluded = new('Excluded Object', excluded_collection)
+    excluded.hide_select = True
+    bpy.context.view_layer.update()
+    excluded_layer = bpy.context.view_layer.layer_collection.children[excluded_collection.name]
+    excluded_layer.exclude = True
+    bpy.context.view_layer.update()
+    assert core.access_status(bpy.context, excluded)[0] == '视图层外'
+    assert excluded in shown()
+    assert action(excluded, 'EDIT') == ({'CANCELLED'} if bpy.app.background else {'FINISHED'})
+    assert excluded_layer.exclude and excluded.hide_select and not excluded.bekkan_selection_adjusting
+    bpy.data.objects.remove(excluded, do_unlink=True)
+    bpy.data.collections.remove(excluded_collection)
 
     # 其他场景不会混入；移出、删除对象无需清理缓存或留下无效指针。
     second_scene = bpy.data.scenes.new('OtherScene')

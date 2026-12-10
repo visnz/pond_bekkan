@@ -1,6 +1,7 @@
 """按 Blender 注册目录的发布索引查找细节资产，仅在添加时载入打包 Image。"""
 from functools import lru_cache
 import hashlib
+import inspect
 import json
 from pathlib import Path
 import re
@@ -97,8 +98,12 @@ def entries(lib, prefix):
                        thumb_url=thumb.get('url',''), thumb_hash=thumb.get('hash',''))
 
 
-def _args(lib):
-    return (lib.remote_url, lib.auth_token if getattr(lib,'use_auth_token',False) else '', Path(lib.path))
+def _args(lib, download):
+    # 5.2为(URL,缓存目录)，5.3在中间增加认证token；按实际函数能力匹配，避免错位。
+    args = (lib.remote_url,)
+    if 'asset_library_auth_token' in inspect.signature(download).parameters:
+        args += (lib.auth_token if getattr(lib, 'use_auth_token', False) else '',)
+    return (*args, Path(bpy.path.abspath(lib.path)))
 
 
 def preview(info, lib):
@@ -122,7 +127,7 @@ def preview(info, lib):
     dst = Path(bpy.app.tempdir) / ('pond-detail-' + digest + '.webp')
     if not dst.exists() and bpy.app.online_access and not bpy.app.background:
         from _bpy_internal.assets.remote_library import asset_downloader
-        asset_downloader.download_preview(*_args(lib), url, info['thumb_hash'], dst)
+        asset_downloader.download_preview(*_args(lib, asset_downloader.download_preview), url, info['thumb_hash'], dst)
     return str(dst)
 
 
@@ -151,7 +156,8 @@ def ensure_available(info):
     if not bpy.app.online_access:
         raise ValueError('贴图库尚未缓存，请启用 Blender 在线访问并刷新')
     _child(root,_relative_url(info['file_url']))
-    asset_downloader.download_asset_file(*_args(lib),info['file_url'],info['file_hash'],path)
+    asset_downloader.download_asset_file(*_args(lib, asset_downloader.download_asset_file),
+                                         info['file_url'],info['file_hash'],path)
     raise ValueError('Blender 正在下载细节资产，下载完成后再点添加')
 
 

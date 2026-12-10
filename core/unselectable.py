@@ -70,11 +70,17 @@ def _on_depsgraph(_scene, depsgraph):
 
 def _subscribe():
     bpy.msgbus.clear_by_owner(_msgbus_owner)
-    for prop, callback in (('hide_select', _sync_display_modes), ('name', _tag_redraw)):
+    for prop, callback in (('hide_select', _notify_display_sync), ('name', _tag_redraw)):
         bpy.msgbus.subscribe_rna(
             key=(bpy.types.Object, prop), owner=_msgbus_owner,
             args=(), notify=callback,
         )
+    for prop in ('hide_select','name'):
+        bpy.msgbus.subscribe_rna(key=(bpy.types.Collection,prop),owner=_msgbus_owner,args=(),notify=_tag_redraw)
+
+
+def _notify_display_sync():
+    _sync_display_modes()  # msgbus回调必须返回None，计时器使用的同步函数仍返回是否就绪。
 
 
 @persistent
@@ -90,7 +96,7 @@ def _on_history(_dummy):
     _sync_display_modes()
 
 
-def _has_selectable_collection_path(obj, view_layer):
+def _has_collection_path(obj, view_layer, selectable=False):
     """同一对象可属于多个集合；任一可用路径未禁选即可，不擅自解锁整组。"""
     collections = set(obj.users_collection)
     pending = [view_layer.layer_collection]
@@ -98,11 +104,66 @@ def _has_selectable_collection_path(obj, view_layer):
         layer = pending.pop()
         collection = layer.collection
         if (layer.exclude or layer.hide_viewport or collection.hide_viewport
-                or collection.hide_select):
+                or (selectable and collection.hide_select)):
             continue
         if collection in collections:
             return True
         pending.extend(layer.children)
+    return False
+
+
+def _has_selectable_collection_path(obj, view_layer):
+    return _has_collection_path(obj, view_layer, selectable=True)
+
+
+def access_status(context, obj):
+    """列表显示和点击共用判定；只读取当前视图层及当前3D视口，不改变显隐。"""
+    layer = context.view_layer
+    if obj.name not in layer.objects:
+        return '视图层外', '对象所在集合已从当前视图层排除'
+    if obj.hide_viewport or obj.hide_get(view_layer=layer) or not _has_collection_path(obj, layer):
+        return '隐藏', '对象或其所在集合当前被隐藏'
+    space = context.space_data
+    if space and space.type == 'VIEW_3D':
+        if space.local_view and not obj.local_view_get(space):
+            return '局部视图外', '对象不在当前局部视图中'
+        if not obj.visible_get(view_layer=layer, viewport=space):
+            return '视口隐藏', '对象在当前视口的可见性设置中被隐藏'
+    if not _has_selectable_collection_path(obj, layer):
+        return '集合禁选', '对象所在集合被禁止选择'
+    if not obj.is_editable:
+        return '链接数据', '对象为不可编辑的链接数据'
+    return '', ''
+
+
+def locate_in_outliner(context, obj):
+    """显隐/集合排除保持原样；隐藏对象可激活，层外对象通过上下文定位。"""
+    candidates = [(context.window, area) for area in context.screen.areas
+                  if area.type == 'OUTLINER'] if context.window and context.screen else []
+    if not candidates:
+        candidates = [(win, area) for win in context.window_manager.windows
+                      if win != context.window and win.scene == context.scene
+                      for area in win.screen.areas if area.type == 'OUTLINER']
+    for window, area in candidates:
+        region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+        if region is None:
+            continue
+        with context.temp_override(window=window, area=area, region=region,
+                                   active_object=obj, object=obj):
+            space = area.spaces.active
+            # View Layer模式不建立被排除集合的对象树项，show_active会静默不定位。
+            # Scenes模式能列出原始场景数据，切换显示模式不会启用集合或改变显隐。
+            outside_layer = obj.name not in context.view_layer.objects
+            if outside_layer:
+                space.display_mode = 'SCENES'
+            if not bpy.ops.outliner.show_active.poll():
+                continue
+            if obj.name in context.view_layer.objects:
+                context.view_layer.objects.active = obj
+            space.filter_text = obj.name if outside_layer else ''
+            if bpy.ops.outliner.show_active() == {'FINISHED'}:
+                area.tag_redraw()
+                return True
     return False
 
 
@@ -167,12 +228,18 @@ class OBJECT_OT_manage_unselectable_visn(bpy.types.Operator):
     target_uid: bpy.props.StringProperty(options={'HIDDEN'})
     action: bpy.props.EnumProperty(
         items=[('EDIT', '解锁并激活', ''), ('LOCK', '重新锁定', ''),
+               ('LOCATE', '在大纲视图定位', ''),
                ('FORGET', '保持可选并移出列表', '')],
         options={'HIDDEN'},
     )
 
     @classmethod
     def description(cls, context, properties):
+        obj = next((o for o in context.scene.objects if str(o.session_uid) == properties.target_uid), None)
+        status = access_status(context, obj) if obj else ('', '')
+        if properties.action == 'LOCATE' or (properties.action == 'EDIT' and status[0]):
+            return ((obj.name + '：' if obj else '') + (status[1] + '。' if status[1] else '')
+                    + '在大纲视图中定位此对象，保留显隐、集合排除和禁选状态')
         return {
             'EDIT': '切回 Textured，解锁、选中并设为当前活跃对象，保留在列表中以便重新锁定',
             'LOCK': '重新禁止选择此对象并显示为 Bounds，结束临时调整',
@@ -192,6 +259,14 @@ class OBJECT_OT_manage_unselectable_visn(bpy.types.Operator):
         if obj is None or is_box(obj):
             self.report({'WARNING'}, '对象已删除或已移出当前场景')
             return {'CANCELLED'}
+        status, _reason = access_status(context, obj)
+        if self.action == 'LOCATE' or (self.action == 'EDIT' and status):
+            if not locate_in_outliner(context, obj):
+                self.report({'WARNING'}, '当前工作区没有可用的大纲视图')
+                return {'CANCELLED'}
+            self.report({'INFO'}, f'已在大纲定位：{obj.name}' + (f'（{status}）' if status else ''))
+            _tag_redraw()
+            return {'FINISHED'}
         if not obj.is_editable:
             self.report({'WARNING'}, '此对象为不可编辑的链接数据')
             return {'CANCELLED'}
@@ -219,6 +294,8 @@ class OBJECT_OT_manage_unselectable_visn(bpy.types.Operator):
 
 
 def register():
+    from . import unselectable_collections
+    unselectable_collections.register()
     bpy.types.Object.bekkan_selection_adjusting = bpy.props.BoolProperty(
         name='临时解锁调整中', default=False,
         description='从不可选对象面板解锁后继续保留，方便调整完重新锁定',
@@ -236,6 +313,7 @@ def register():
 
 
 def unregister():
+    from . import unselectable_collections
     if bpy.app.timers.is_registered(_initial_display_sync):
         bpy.app.timers.unregister(_initial_display_sync)
     bpy.msgbus.clear_by_owner(_msgbus_owner)
@@ -251,3 +329,4 @@ def unregister():
     del bpy.types.Scene.bekkan_unselectable_index
     del bpy.types.Object.bekkan_selection_adjusting
     _display_lock_states.clear()
+    unselectable_collections.unregister()

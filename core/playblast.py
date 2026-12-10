@@ -17,6 +17,7 @@ import bpy
 from contextlib import contextmanager
 import math
 from pathlib import Path
+from .empty_cleanup import mark_control_empty
 
 class PlayblastSettingsVisn(bpy.types.PropertyGroup):
 
@@ -557,6 +558,7 @@ class OBJECT_OT_playblast_turnaround_visn(_View3DOperator, bpy.types.Operator):
         data = bpy.data.cameras.new('Playblast Turnaround Camera')
         camera = bpy.data.objects.new('Playblast Turnaround Camera', data)
         pivot = bpy.data.objects.new('Playblast Turnaround Pivot', None)
+        mark_control_empty(pivot, 'playblast_turnaround')
         collection.objects.link(camera)
         collection.objects.link(pivot)
         camera.parent = pivot

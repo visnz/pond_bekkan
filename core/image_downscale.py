@@ -1,7 +1,9 @@
-"""Shader所选图片压缩：确认引用范围后，生成打包的2K/1K图片并切换引用。"""
+"""Shader所选图片处理：确认引用范围后，生成2K/1K或JPG副本并切换引用。"""
 from array import array
 import json
 import re
+from pathlib import Path
+import tempfile
 
 import bpy
 from bpy.props import EnumProperty, StringProperty
@@ -138,10 +140,10 @@ def _compressed_copy(image, max_size):
         raise
 
 
-def compress(target, max_size, scope):
+def _replace_images(target, scope, make_copy):
     """先完成全部副本，再一次性切换引用；失败恢复引用与复制的节点组。"""
-    if max_size not in {1024, 2048} or scope not in {'SELECTED', 'ALL'}:
-        raise ValueError('请选择2K/1K和有效的处理范围')
+    if scope not in {'SELECTED', 'ALL'}:
+        raise ValueError('请选择有效的处理范围')
     material, tree, chain, nodes = resolve(target)
     copies, skipped, group_changes, assigned, remapped = {}, [], [], [], []
     try:
@@ -152,7 +154,7 @@ def compress(target, max_size, scope):
                 skipped.append(image.name)
                 continue
             try:
-                result = _compressed_copy(image, max_size)
+                result = make_copy(image)
             except Exception as exc:
                 raise ValueError(f'{image.name}：{exc}') from exc
             if result is not None:
@@ -197,6 +199,60 @@ def compress(target, max_size, scope):
         raise
 
 
+def compress(target, max_size, scope):
+    if max_size not in {1024, 2048}:
+        raise ValueError('请选择2K/1K')
+    return _replace_images(target, scope, lambda image: _compressed_copy(image, max_size))
+
+
+def _jpeg_copy(image):
+    if min(image.size) <= 0:
+        raise ValueError('无法读取图片尺寸')
+    if image.file_format == 'JPEG':
+        return None
+    working, result = image.copy(), None
+    try:
+        if image.source == 'FILE' and image.filepath:
+            working.filepath_raw = bpy.path.abspath(image.filepath, library=image.library)
+        working.alpha_mode = 'NONE'
+        pixels = array('f', [0]) * len(image.pixels)
+        image.pixels.foreach_get(pixels)
+        components = len(pixels) // (image.size[0] * image.size[1])
+        if components == 4:
+            pixels[3::4] = array('f', [1]) * (len(pixels) // 4)
+        working.pixels.foreach_set(pixels)
+        del pixels
+        # 先取得缓冲再指定格式，否则尚未分配缓冲的生成图可能仍以PNG编码。
+        _ = working.pixels[0]
+        working.file_format = 'JPEG'
+        filename = re.sub(r'[\\/:*?"<>|]', '_', image.name + ' · JPG') + '.jpg'
+        with tempfile.TemporaryDirectory(prefix='bekkan-jpeg-', dir=bpy.app.tempdir or None) as directory:
+            path = Path(directory) / filename
+            working.save(filepath=str(path), quality=95)
+            with path.open('rb') as stream:
+                if stream.read(3) != b'\xff\xd8\xff':
+                    raise RuntimeError('Blender未能编码JPEG图片')
+            # 重新读取真实JPEG，立即去除原RGBA/浮点缓冲；不仅修改文件格式标签。
+            result = bpy.data.images.load(str(path), check_existing=False)
+            result.name = image.name + ' · JPG'
+            result.colorspace_settings.name = image.colorspace_settings.name
+            result.alpha_mode = 'NONE'
+            result.use_fake_user = False
+            result.pack()
+            result.filepath_raw = '//贴图转换/' + filename
+        return result
+    except Exception:
+        if result:
+            bpy.data.images.remove(result)
+        raise
+    finally:
+        bpy.data.images.remove(working)
+
+
+def convert_to_jpeg(target, scope):
+    return _replace_images(target, scope, _jpeg_copy)
+
+
 class NODE_OT_downscale_selected_images_visn(bpy.types.Operator):
     bl_idname = 'node.downscale_selected_images_visn'
     bl_label = '贴图强制压缩'
@@ -205,11 +261,20 @@ class NODE_OT_downscale_selected_images_visn(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     size: EnumProperty(name='长边上限', items=[('2048', '2K', '2048像素'), ('1024', '1K', '1024像素')], default='2048')
+    operation: EnumProperty(items=[('SCALE', '缩小尺寸', ''), ('JPEG', '转JPG', '')],
+                            default='SCALE', options={'HIDDEN', 'SKIP_SAVE'})
     scope: EnumProperty(name='处理范围', items=[
-        ('SELECTED', '只处理所选节点（复制后压缩）', '共享节点组也会隔离当前实例，其他材质继续使用原图'),
-        ('ALL', '处理这些图片的全部引用', '所有使用本次所选图片的引用一起使用缩小版本，其他图片不变')], default='SELECTED')
+        ('ALL', '处理这些图片的全部引用', '所有使用本次所选图片的引用一起使用处理后的图片，其他图片不变'),
+        ('SELECTED', '只处理所选节点（复制一份）', '共享节点组也会隔离当前实例，其他材质继续使用原图')], default='ALL')
     targets: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     references: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
+
+    @classmethod
+    def description(cls, context, properties):
+        if properties.operation == 'JPEG':
+            return ('将所选图片转换为质量95的8位JPG并打包，不改分辨率、不覆盖磁盘原图；'
+                    'JPEG不支持透明且有损，法线/遮罩等数据图慎用；先确认引用范围')
+        return cls.bl_description
 
     @classmethod
     def poll(cls, context):
@@ -230,14 +295,19 @@ class NODE_OT_downscale_selected_images_visn(bpy.types.Operator):
         except ValueError as exc:
             self.report({'WARNING'}, str(exc))
             return {'CANCELLED'}
-        self.scope = 'SELECTED'
-        return context.window_manager.invoke_props_dialog(self, width=510)
+        self.scope = 'ALL'
+        return context.window_manager.invoke_props_dialog(self, width=510,
+            title='选中图片转JPG' if self.operation == 'JPEG' else '贴图强制压缩')
 
     def draw(self, context):
         data = json.loads(self.references or '[]')
         layout = self.layout
         materials = {uid for item in data for uid in item['material_uids']}
-        layout.label(text=f'压缩至{int(self.size) // 1024}K：{len(data)}张图片，共被{len(materials)}个材质引用', icon='ERROR')
+        heading = '转为JPG' if self.operation == 'JPEG' else f'压缩至{int(self.size) // 1024}K'
+        layout.label(text=f'{heading}：{len(data)}张图片，共被{len(materials)}个材质引用', icon='ERROR')
+        if self.operation == 'JPEG':
+            layout.label(text='JPG为8位有损格式，会丢失透明通道；法线/遮罩等数据图慎用', icon='ERROR')
+            layout.label(text='保持原尺寸，质量95；结果打包进工程，不覆盖磁盘原图')
         for item in data[:10]:
             row = layout.row()
             row.label(text=item['name'], icon='IMAGE_DATA')
@@ -256,8 +326,10 @@ class NODE_OT_downscale_selected_images_visn(bpy.types.Operator):
                 if references != self.references:
                     self.references = references
                     self.report({'WARNING'}, '引用关系已变化，请重新确认')
-                    return context.window_manager.invoke_props_dialog(self, width=510)
-            result = compress(target, int(self.size), self.scope)
+                    return context.window_manager.invoke_props_dialog(self, width=510,
+                        title='选中图片转JPG' if self.operation == 'JPEG' else '贴图强制压缩')
+            result = (convert_to_jpeg(target, self.scope) if self.operation == 'JPEG'
+                      else compress(target, int(self.size), self.scope))
         except (ValueError, RuntimeError, ReferenceError) as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
@@ -270,11 +342,19 @@ class NODE_OT_downscale_selected_images_visn(bpy.types.Operator):
                 node = parent.nodes[name]
                 space.path.append(node.node_tree, node=node)
                 parent = node.node_tree
+        from .texture_resolution import annotate_all
+        marking_error = ''
+        try:
+            annotate_all()
+        except (RuntimeError, ValueError, ReferenceError) as exc:
+            marking_error = f'；图片处理已完成，尺寸标色未完成：{exc}'
         context.area.tag_redraw()
         size = f'{int(self.size) // 1024}K'
         tail = f'；跳过 {len(result["skipped"])} 张不支持的图片' if result['skipped'] else ''
-        self.report({'WARNING'} if result['skipped'] else {'INFO'},
-                    (f'已压缩 {result["images"]} 张图片到 {size}' if result['images'] else f'所选图片无需缩小到 {size}') + tail)
+        message = (f'已转换 {result["images"]} 张图片为JPG' if self.operation == 'JPEG' else
+                   f'已压缩 {result["images"]} 张图片到 {size}' if result['images'] else f'所选图片无需缩小到 {size}')
+        self.report({'WARNING'} if result['skipped'] or marking_error else {'INFO'},
+                    message + tail + marking_error)
         return {'FINISHED'}
 
 

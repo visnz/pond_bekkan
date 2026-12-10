@@ -139,7 +139,7 @@ def advance():
                     state['phase']='WAIT_DIALOG'
             elif phase=='WAIT_DIALOG' and state['draws']:
                 dialog=live['dialog']
-                assert dialog.scope=='SELECTED'
+                assert dialog.scope=='ALL'
                 assert len(json.loads(dialog.references)[0]['materials'])==2
                 bpy.ops.screen.screenshot(filepath=str(OUT/'confirmation.png'))
                 dialog.cancel(bpy.context)

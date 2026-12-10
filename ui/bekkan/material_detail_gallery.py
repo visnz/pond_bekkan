@@ -314,6 +314,7 @@ class BEKKAN_PT_material_detail_settings(bpy.types.Panel):
         if settings.asset_library_mode == 'DIRECTORY':
             self.layout.prop(settings, 'library_root')
         self.layout.prop(settings, 'normal_asset_file')
+        self.layout.prop(settings, 'normal_decode')
 
 
 def register():

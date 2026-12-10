@@ -9,6 +9,7 @@ from .material_detail_lib import color, channels
 from . import material_detail_normal_asset as normal_asset
 from . import material_detail_registered as registered
 from . import material_detail_layout as detail_layout
+from .material_detail_normal_input import decoder as normal_decoder
 from .shader_tools import current_material_tree
 from .material_detail_assets import catalog as asset_catalog, IMAGE_EXTENSIONS
 
@@ -170,6 +171,10 @@ class MaterialDetailSettingsVisn(bpy.types.PropertyGroup):
     normal_asset_file: bpy.props.StringProperty(name='法线节点库', subtype='FILE_PATH',
         options={'PATH_SUPPORTS_BLEND_RELATIVE'},
         description='可留空：优先复用当前文件的法线叠加组，再从已注册资产库追加；也可指定资产库blend文件')
+    normal_decode: bpy.props.EnumProperty(name='法线图类型', default='AUTO', items=[
+        ('AUTO','自动识别','灰度图使用Bump，典型紫色切线法线图使用Normal Map'),
+        ('BUMP','高度图 · Bump','将图片颜色接入Bump Height'),
+        ('NORMAL_MAP','法线图 · Normal Map','将图片颜色接入切线Normal Map')])
     use_image_prefix: bpy.props.BoolProperty(name='按名称前缀筛选', default=True, update=_filter_changed,
         description='只浏览匹配前缀的图片，先筛选再读取缩略图；不改已添加的节点，原图占位仍可使用')
     image_prefix: bpy.props.StringProperty(name='前缀', default='00_detail_', update=_filter_changed,
@@ -275,8 +280,11 @@ def endpoint(material, settings):
             raise ValueError('选中的 BSDF 没有此通道输入')
         return socket
     normal_input = shader.inputs.get('Normal')
-    if (normal_input is None or not normal_input.is_linked
-            or normal_input.links[0].from_socket.type != 'VECTOR'
+    if normal_input is None:
+        raise ValueError('目标 BSDF 没有 Normal 输入')
+    if not normal_input.is_linked:
+        return normal_input
+    if (normal_input.links[0].from_socket.type != 'VECTOR'
             or not any(node.type in {'NORMAL_MAP', 'BUMP'} for node in _original_nodes(normal_input))):
         raise ValueError('目标 BSDF 的 Normal 需要先接入 Normal Map 或 Bump')
     return normal_input
@@ -419,6 +427,9 @@ def request(material, operation_id=None, image=None, image_path=None, channel=No
         if len(images) > 1:
             raise ValueError('原通道没有唯一可借用的图片，请手动选择候选图')
         candidate = images[0] if images else None
+    base_normal = channel_name == 'NORMAL' and not socket.is_linked
+    if base_normal and candidate is None and not path:
+        raise ValueError('请先选择灰度高度图或切线法线图，作为基础 Normal 输入')
     entry = next((e for e in settings.asset_files if e.registered_info and e.path == str(path)), None) if path else None
     if path and not entry:
         path = Path(bpy.path.abspath(str(path))).resolve()
@@ -436,6 +447,8 @@ def request(material, operation_id=None, image=None, image_path=None, channel=No
     else:
         # 无原贴图时仍建立完整细化层，图片槽留空，原信号由 Value/RGB 保留。
         layer['empty_image'] = True
+    if channel_name == 'NORMAL':
+        layer['normal_decoder'] = normal_decoder(candidate, settings.normal_decode)
     if kind == 'COLOR':
         layer.update(blend_type='MIX', factor=0.0)
     channel['layers'].append(layer)
@@ -444,9 +457,13 @@ def request(material, operation_id=None, image=None, image_path=None, channel=No
     else:
         config.update(channels=[channel], skip_without_image=True, allow_untextured=True)
         if channel_name == 'NORMAL':
-            asset = normal_asset.resolve(settings)
-            channel.update(data_type='VECTOR', normal_group=asset['group'])
-            config['normal_asset'] = asset
+            channel['data_type'] = 'VECTOR'
+            if base_normal:
+                channel['normal_base'] = True
+            else:
+                asset = normal_asset.resolve(settings)
+                channel['normal_group'] = asset['group']
+                config['normal_asset'] = asset
     return kind, config, socket
 
 
@@ -529,13 +546,15 @@ def plan(material, operation_id=None, image=None, image_path=None, channel=None)
         return kind, config, {'status': 'planned', 'material': material.name,
             'requires_image_load': bool(needs_image_load), 'requires_group_load': needs_group_load,
             'requires_colorspace_change': needs_colorspace,
-            'operation_id': config['operation_id'], 'new_node_count': 6 + int(vector_normal) + int(not socket.is_linked),
+            'operation_id': config['operation_id'], 'new_node_count': 6 + int(vector_normal)
+                + int(not socket.is_linked and not any(c.get('normal_base') for c in config.get('channels',[]))),
             'target': color._socket_ref(socket, False)}
     result = library.plan_layers(material, config) if kind == 'COLOR' else library.plan_channel_staging(material, config)
     if result['status'] == 'planned':
         layers = len(config['layers']) if kind == 'COLOR' else sum(entry['layer_count'] for entry in result['channels'])
         result['new_node_count'] += layers  # 每层额外的统一 XYZ 缩放 Value。
-        result['new_node_count'] += int(not socket.is_linked)  # 原数值/颜色独立控制。
+        result['new_node_count'] += int(not socket.is_linked and not any(
+            c.get('normal_base') for c in config.get('channels',[])))  # 原数值/颜色独立控制。
     return kind, config, result
 
 
@@ -612,6 +631,8 @@ def _add_scale_controls(material, kind, operation_id):
         entries = [manifest] if kind == 'COLOR' else manifest['channels']
         for index, entry in enumerate(entries):
             if entry['source'] is not None:
+                continue
+            if kind == 'DATA' and manifest['config']['channels'][entry['index']].get('normal_base'):
                 continue
             role = 'layer_0_mix' if kind == 'COLOR' else f'channel_{entry["index"]}_layer_0_mix'
             mix = next(node for node in owned if node.get(library.ROLE) == role)
@@ -863,7 +884,8 @@ class MATERIAL_OT_detail_visn(_DetailOperator, bpy.types.Operator):
     bl_idname = 'material.detail_visn'
     bl_label = '材质细化'
     bl_description = ('忽略已Mute的BSDF；唯一可用BSDF自动使用，多个时沿用上次目标，选中另一个时切换。'
-                      '为当前通道新增一层；无原贴图用Value/RGB保留原值，候选图可留空，初始贡献为0，'
+                      '为当前通道新增一层；无原贴图用Value/RGB保留原值，叠加层初始贡献为0。'
+                      'Normal为空时需选择图片，灰度图直接接Bump，紫色法线图直接接Normal Map，'
                       'Value控制XYZ缩放；所有候选图片自动设为Non-Color。共享材质和图片的引用一起变化')
     bl_options = {'REGISTER', 'UNDO'}
     action: bpy.props.EnumProperty(default='ADD', items=[(key, label, '') for key, label in (

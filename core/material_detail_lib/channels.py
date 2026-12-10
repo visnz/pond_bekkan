@@ -84,12 +84,17 @@ def _normalize(config):
             raise StagingError("Duplicate channel insertion point")
         endpoints.add((node, socket))
         normal_group = source.get("normal_group")
+        normal_base = bool(source.get('normal_base'))
         data_type = source.get("data_type", "RGBA")
-        if data_type != "RGBA" and not (data_type == "VECTOR" and isinstance(normal_group, str) and normal_group):
+        if data_type != "RGBA" and not (data_type == "VECTOR" and (normal_base or isinstance(normal_group, str) and normal_group)):
             raise StagingError("Only encoded RGB staging is implemented; VECTOR normals are not supported")
         name = str(source.get("channel", source.get("label", socket)))
         channel = {"channel": name, "label": str(source.get("label", name)),
                    "target_node": node, "target_socket": socket, "data_type": data_type, "layers": []}
+        if normal_base:
+            if normal_group or data_type != 'VECTOR' or name.casefold() != 'normal':
+                raise StagingError('基础法线只能接入Normal向量通道')
+            channel['normal_base'] = True
         if normal_group:
             if data_type != "VECTOR":
                 raise StagingError("A normal blend group requires a VECTOR channel")
@@ -124,6 +129,10 @@ def _normalize(config):
                      "rotation": _triple(layer_source.get("rotation"), [0, 0, 0], "rotation"),
                      "location": _triple(layer_source.get("location"), [0, 0, 0], "location")}
             layer["empty_image" if empty_image else "image_name"] = True if empty_image else image_name
+            if 'normal_decoder' in layer_source:
+                if layer_source['normal_decoder'] not in {'NORMAL_MAP','BUMP'}:
+                    raise StagingError('Unsupported normal decoder')
+                layer['normal_decoder'] = layer_source['normal_decoder']
             if 'coordinates' in layer_source:
                 if layer_source['coordinates'] not in {'UV', 'TEXCOORD_UV', 'OBJECT', 'GENERATED'}:
                     raise StagingError('Unsupported coordinate source')
@@ -207,7 +216,7 @@ def _target(tree, channel):
     socket = node.inputs.get(channel["target_socket"]) if node else None
     if socket is None:
         raise StagingError("Explicit target input was not found")
-    vector_normal = bool(channel.get("normal_group"))
+    vector_normal = bool(channel.get("normal_group") or channel.get('normal_base'))
     if socket.type not in ({"VECTOR"} if vector_normal else {"RGBA", "VALUE"}) or getattr(socket, "is_multi_input", False):
         raise StagingError("Only RGB or scalar targets receiving an existing RGB signal are supported")
     if not getattr(socket, "enabled", True):
@@ -216,6 +225,10 @@ def _target(tree, channel):
         raise StagingError("Target has multiple incoming links")
     is_normal = channel["channel"].casefold() == "normal" or node.type == "NORMAL_MAP"
     if vector_normal:
+        if channel.get('normal_base'):
+            if not is_normal or socket.is_linked or len(channel['layers']) != 1:
+                raise StagingError('基础法线接入要求未连接的Normal输入及一张候选图')
+            return socket, True
         if not is_normal or not socket.is_linked or socket.links[0].from_socket.type != 'VECTOR':
             raise StagingError('法线叠加需要已有 Normal Map 或 Bump 的向量输出')
         normal_group_sockets(bpy.data.node_groups.get(channel['normal_group']))
@@ -263,7 +276,7 @@ def _preflight(mat, config):
             skipped.append({"index": index, "channel": channel["channel"], "reason": reason})
             continue
         source = target.links[0].from_socket if target.is_linked else None
-        allowed = {"VECTOR"} if channel.get('normal_group') else {"RGBA", "VALUE"} if allow_untextured else {"RGBA"}
+        allowed = {"VECTOR"} if channel.get('normal_group') or channel.get('normal_base') else {"RGBA", "VALUE"} if allow_untextured else {"RGBA"}
         if source is not None and source.type not in allowed:
             raise StagingError("This RGB route requires an original RGBA source; scalar/vector conversions would change the signal")
         if not channel["layers"]:
@@ -291,9 +304,11 @@ def _preflight(mat, config):
                 raise StagingError("Normal candidates require positive uniform XY scale and zero rotation; rotations/mirrors need tangent-direction correction")
         staged.append({"index": index, "channel": channel["channel"],
                        "target": _ref(target, False), "source": _ref(source, True) if source else None,
-                       "layer_count": len(channel["layers"]), "normal_encoded_rgb": is_normal and not channel.get('normal_group')})
+                       "layer_count": len(channel["layers"]), "normal_encoded_rgb": is_normal and not (channel.get('normal_group') or channel.get('normal_base'))})
         if channel.get('normal_group'):
             staged[-1]['normal_vector'] = True
+        if channel.get('normal_base'):
+            staged[-1]['normal_base'] = True
         if source is None:
             staged[-1]["default"] = (float(target.default_value) if target.type == "VALUE"
                                       else list(target.default_value))
@@ -319,7 +334,9 @@ def plan_channel_staging(material, config):
             "operation_id": op, "channels": channels, "skipped": skipped,
             "objects": [o.name for o in _objects(mat)],
             "new_node_count": sum(c["layer_count"] * (6 if c.get('normal_vector') else 5) for c in channels),
-            "default": {"mode": "MIX", "factor": 0.0, "A": "original", "B": "candidate"}}
+            "default": ({"mode": "BASIC_NORMAL", "strength": 1.0}
+                        if all(c.get('normal_base') for c in channels) else
+                        {"mode": "MIX", "factor": 0.0, "A": "original", "B": "candidate"})}
 
 
 def _new(tree, kind, op, role):
@@ -341,6 +358,26 @@ def _build_layer(tree, op, channel_index, layer_index, channel, layer, image, or
     uv = _new(tree, 'ShaderNodeUVMap' if coordinates == 'UV' else 'ShaderNodeTexCoord', op, prefix + 'uv')
     mapping = _new(tree, "ShaderNodeMapping", op, prefix + "mapping")
     texture = _new(tree, "ShaderNodeTexImage", op, prefix + "image")
+    if channel.get('normal_base'):
+        decoder = _new(tree, 'ShaderNodeBump' if layer.get('normal_decoder') == 'BUMP' else 'ShaderNodeNormalMap', op, prefix+'mix')
+        for node in (uv,mapping,texture,decoder):
+            node.parent = frame
+        frame.label = channel['label'] + ' · 基础接入'
+        uv.location, mapping.location = (0,-80),(190,-80)
+        texture.location, decoder.location = (410,-80),(710,-80)
+        texture.width, decoder.width = 250,190
+        if coordinates == 'UV':
+            uv.uv_map = layer['uv_map']
+        coordinate_socket = uv.outputs[{'UV':'UV','TEXCOORD_UV':'UV','OBJECT':'Object','GENERATED':'Generated'}[coordinates]]
+        for name,key in (('Scale','scale'),('Rotation','rotation'),('Location','location')):
+            mapping.inputs[name].default_value = layer[key]
+        texture.image = image
+        if decoder.type == 'NORMAL_MAP':
+            decoder.space,decoder.uv_map = 'TANGENT',layer['uv_map']
+        tree.links.new(coordinate_socket,mapping.inputs['Vector'])
+        tree.links.new(mapping.outputs['Vector'],texture.inputs['Vector'])
+        tree.links.new(texture.outputs['Color'],decoder.inputs['Height' if decoder.type=='BUMP' else 'Color'])
+        return decoder
     vector_normal = bool(channel.get('normal_group'))
     mix = _new(tree, 'ShaderNodeGroup' if vector_normal else 'ShaderNodeMixRGB', op, prefix + 'mix')
     for node in (uv, mapping, texture, mix):
@@ -362,15 +399,17 @@ def _build_layer(tree, op, channel_index, layer_index, channel, layer, image, or
         mix.node_tree = bpy.data.node_groups[channel['normal_group']]
         mix.label, frame.label = '法线叠加', channel['label'] + ' · 细化层'
         mix.location = (950, 0)
-        decode = _new(tree, 'ShaderNodeNormalMap', op, prefix + 'normal_map')
+        is_bump = layer.get('normal_decoder') == 'BUMP'
+        decode = _new(tree, 'ShaderNodeBump' if is_bump else 'ShaderNodeNormalMap', op, prefix + 'normal_map')
         decode.parent, decode.location, decode.width = frame, (710, -250), 190
-        decode.space, decode.uv_map = 'TANGENT', layer['uv_map']
+        if not is_bump:
+            decode.space, decode.uv_map = 'TANGENT', layer['uv_map']
         decode.inputs['Strength'].default_value = 1.0
         mix.inputs['A 强度'].default_value = 1.0
         mix.inputs['B 强度'].default_value = 0.0
         tree.links.new(coordinate_socket, mapping.inputs['Vector'])
         tree.links.new(mapping.outputs['Vector'], texture.inputs['Vector'])
-        tree.links.new(texture.outputs['Color'], decode.inputs['Color'])
+        tree.links.new(texture.outputs['Color'], decode.inputs['Height' if is_bump else 'Color'])
         tree.links.new(decode.outputs['Normal'], mix.inputs['法线 B'])
         return mix
     mix.blend_type = "MIX"
@@ -409,6 +448,9 @@ def _restore_channel(tree, entry):
 
 
 def _connect_channel(tree, op, entry, mixes):
+    if entry.get('normal_base'):
+        tree.links.new(mixes[0].outputs['Normal'],_resolve(tree,entry['target'],False))
+        return
     vector_normal = entry.get('normal_vector', False)
     original_input = lambda mix: mix.inputs['法线 A'] if vector_normal else mix.inputs[1]
     if entry["source"] is None:
@@ -451,7 +493,7 @@ def apply_channel_staging(material, config):
                     "links": _links(tree, op)}
         frame = next(n for n in _owned(tree, op) if n.type == "FRAME")
         frame[MANIFEST] = json.dumps(manifest, ensure_ascii=False, sort_keys=True)
-        verification = verify_channel_staging(mat, op, require_neutral=True)
+        verification = verify_channel_staging(mat, op, require_neutral=not any(c.get('normal_base') for c in config['channels']))
         if not verification["valid"]:
             raise MutationConflict("New channel structure failed verification")
         committed = True

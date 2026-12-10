@@ -33,9 +33,13 @@ class BEKKAN_PT_shader_scripts(bpy.types.Panel):
             layout.operator('material.import_fab_decal_visn', icon='IMPORT')
             layout.operator('node.arrange_material_visn', text='整理', icon='NODETREE')
             layout.operator('node.selected_images_non_color_visn', text='图片转Non-Color', icon='IMAGE_DATA')
+            layout.operator('node.mark_texture_resolution_visn', icon='IMAGE_DATA')
             sizes = layout.row(align=True)
-            sizes.operator('node.downscale_selected_images_visn', text='贴图压缩 2K', icon='IMAGE_DATA').size = '2048'
-            sizes.operator('node.downscale_selected_images_visn', text='1K', icon='IMAGE_DATA').size = '1024'
+            op = sizes.operator('node.downscale_selected_images_visn', text='贴图压缩 2K', icon='IMAGE_DATA')
+            op.size, op.operation = '2048', 'SCALE'
+            op = sizes.operator('node.downscale_selected_images_visn', text='1K', icon='IMAGE_DATA')
+            op.size, op.operation = '1024', 'SCALE'
+            layout.operator('node.downscale_selected_images_visn', text='选中图片转JPG', icon='IMAGE_DATA').operation = 'JPEG'
             layout.operator('analyzer.fix_normal_colorspace_visn', text='修复全局法线Non-Color', icon='NODE_MATERIAL')
             layout.operator('node.select_unrelated_shader_nodes_visn', text='选中无关输出节点', icon='RESTRICT_SELECT_OFF')
             layout.operator('node.labels_to_names_visn')
@@ -43,6 +47,7 @@ class BEKKAN_PT_shader_scripts(bpy.types.Panel):
         layout.operator('material.cancel_cycles_clay_visn', text='取消白膜适配', icon='NODE_MATERIAL')
         if not material_mode:
             layout.separator()
+            layout.operator('node.mark_texture_resolution_visn', icon='IMAGE_DATA')
             layout.operator('wm.sky_angles_to_sun_coords_visn', text='Sky → Sun 位置')
             layout.operator('wm.sun_coords_to_sky_angles_visn', text='Sun 位置 → Sky')
             return
