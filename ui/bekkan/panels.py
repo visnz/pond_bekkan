@@ -9,6 +9,7 @@ from ...core import breath
 from ...core import skirt_autosway
 from ...core import debug
 from . import playblast_panel
+from . import keyframe_audit_panel
 
 
 def _size_report_tab_changed(self, context):
@@ -139,7 +140,16 @@ class BEKKAN_OT_workspace_setup_report(bpy.types.Operator):
         row = header.row()
         row.scale_y = 1.6
         row.label(text='工作区 Setup · 执行结果', icon='CHECKMARK')
+        setup_mode = report.get('setup_mode', 'FULL')
+        if setup_mode == 'VIEWPORT_ONLY':
+            header.label(text='模式：仅视窗调整')
+            header.label(text='已开启当前视窗的叠加、统计、性能、线框和面朝向')
+            return
         header.label(text=f"场景识别：{report['mode']}")
+        preserve_render = setup_mode == 'PRESERVE_RENDER'
+        header.label(text='模式：保留渲染参数' if preserve_render else '模式：全部设置')
+        if preserve_render:
+            header.label(text='渲染、色彩管理、帧率与输出设置已跳过', icon='INFO')
         row = header.row()
         row.label(text=f"修改 {len(report['changed'])} 项设置", icon='FILE_REFRESH')
         row.label(text=f"原本一致 {len(report['unchanged'])} 项", icon='CHECKMARK')
@@ -219,7 +229,8 @@ class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
     def draw(self, context):
         col = self.layout.column(align=True)
         row = col.row(align=True)
-        row.operator('view3d.setup_workspace_visn', icon='SETTINGS')
+        row.operator_menu_enum('view3d.setup_workspace_visn', 'setup_mode',
+                               text='一键 setup 工作区', icon='SETTINGS')
         row.operator('wm.workspace_setup_report_visn', text='', icon='INFO')
         col.operator('scene.collection_lookdev_visn', icon='SCENE_DATA')
         col.separator()
@@ -592,11 +603,13 @@ def register():
     for cls in _classes:
         bpy.utils.register_class(cls)
     playblast_panel.register()
+    keyframe_audit_panel.register()
     bpy.types.OUTLINER_MT_collection.append(_lookdev_collection_menu)
 
 
 def unregister():
     bpy.types.OUTLINER_MT_collection.remove(_lookdev_collection_menu)
+    keyframe_audit_panel.unregister()
     playblast_panel.unregister()
     for cls in reversed(_classes):
         bpy.utils.unregister_class(cls)

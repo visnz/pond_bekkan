@@ -19,6 +19,13 @@ _SKY_SETTINGS = (
 )
 
 _REPORTS = {}
+_SETUP_MODES = (
+    ('FULL', '全部设置', '设置渲染、色彩管理、帧率与输出，并执行场景补全和视图设置'),
+    ('PRESERVE_RENDER', '保留渲染参数',
+     '保留双引擎、色彩管理、帧率与输出；仍补全场景、设置视图、限制帧范围并开启自动打包'),
+    ('VIEWPORT_ONLY', '仅视窗调整',
+     '仅打开当前视窗的叠加、统计、性能、线框和面朝向；保留场景、渲染、帧范围及打包设置'),
+)
 _DEFAULT_SHADER_VALUES = {
     'Base Color': (0.8, 0.8, 0.8, 1), 'Roughness': 0.5, 'IOR': 1.5, 'Alpha': 1,
     'Normal': (0, 0, 0), 'Subsurface Radius': (1, 0.2, 0.1), 'Subsurface Scale': 0.005,
@@ -203,6 +210,12 @@ def _ensure_rigify():
     return True
 
 
+def workspace_settings_plan(scene):
+    """两个模式都应用的非渲染设置，不读取或验证渲染器/色彩属性。"""
+    return [(scene, 'lock_frame_selection_to_range', True),
+            (bpy.data, 'use_autopack', True)]
+
+
 def render_settings_plan(scene):
     """两个引擎的参数可直接写入，无需切换当前渲染器。"""
     eevee = getattr(scene, 'eevee', None)
@@ -236,11 +249,10 @@ def render_settings_plan(scene):
         (scene.view_settings, 'view_transform', 'ACES 2.0'),
         (render, 'fps', 30),
         (render, 'fps_base', 1.0),
-        (scene, 'lock_frame_selection_to_range', True),
         (render, 'filepath', '//output/output.png'),
         (render.image_settings, 'file_format', 'PNG'),
-        (bpy.data, 'use_autopack', True),
     ]
+    changes.extend(workspace_settings_plan(scene))
     for field in _DENOISE_FIELDS:
         if cycles is None or not hasattr(cycles, field):
             raise RuntimeError(f'当前 Blender 缺少 Cycles 设置：{field}')
@@ -391,12 +403,23 @@ def enable_setup_overlays(space):
             setattr(overlay, field, True)
 
 
-def setup_workspace(context):
+def setup_workspace(context, setup_mode='FULL'):
     """检测场景、按需搭建，并返回本次实际改动；失败恢复原状态。"""
+    if setup_mode not in {item[0] for item in _SETUP_MODES}:
+        raise ValueError(f'未知 setup 模式：{setup_mode}')
+    if setup_mode == 'VIEWPORT_ONLY':
+        # 必须在场景检查、Rigify 和设置计划前返回；只调整调用的视窗。
+        enable_setup_overlays(context.space_data)
+        report = {'mode': '未检查', 'setup_mode': setup_mode,
+                  'changed': [], 'unchanged': [], 'scene_actions': []}
+        _REPORTS[context.scene.session_uid] = report
+        return report
+    apply_render_settings = setup_mode == 'FULL'
     mode = scene_setup_mode(context.scene)
     bootstrap = mode in {'EMPTY', 'DEFAULT'}
     rigify_enabled = _ensure_rigify() if bootstrap else False
-    changes = render_settings_plan(context.scene)
+    changes = (render_settings_plan(context.scene) if apply_render_settings
+               else workspace_settings_plan(context.scene))
     scene = context.scene
     camera = scene.camera if not bootstrap and scene.camera in list(scene.objects) else None
     sun = next((o for o in scene.objects if o.type == 'LIGHT' and o.data.type == 'SUN'), None)
@@ -404,12 +427,13 @@ def setup_workspace(context):
         sun = None
     has_sky = _has_sky(scene.world)
     report = {'mode': {'EMPTY': '空场景', 'DEFAULT': '原始三件套', 'EXISTING': '已有工程'}[mode],
+              'setup_mode': setup_mode,
               'changed': [], 'unchanged': [], 'scene_actions': []}
     if rigify_enabled:
         _action(report, 'Rigify', '已启用 Rigify 插件', 'ADDED')
     old_engine = scene.render.engine
     old_settings = [(owner, field, getattr(owner, field)) for owner, field, _ in changes]
-    old_working_space = bpy.data.colorspace.working_space
+    old_working_space = bpy.data.colorspace.working_space if apply_render_settings else None
     old_world, old_camera = scene.world, scene.camera
     old_space_camera = context.space_data.camera
     old_layer = context.view_layer.active_layer_collection
@@ -426,12 +450,13 @@ def setup_workspace(context):
     before = [set(collection) for collection in tracked]
     try:
         # 官方操作器会正确转换已有颜色数据；File 工作空间是整个 .blend 的设置。
-        if old_working_space != 'ACEScg':
-            _run(bpy.ops.wm.set_working_color_space, working_space='ACEScg', convert_colors=True)
-        destination = 'unchanged' if old_working_space == 'ACEScg' else 'changed'
-        report[destination].append(_setting_entry('working_space', old_working_space,
-                                                 bpy.data.colorspace.working_space,
-                                                 '色彩', 'File Working Space'))
+        if apply_render_settings:
+            if old_working_space != 'ACEScg':
+                _run(bpy.ops.wm.set_working_color_space, working_space='ACEScg', convert_colors=True)
+            destination = 'unchanged' if old_working_space == 'ACEScg' else 'changed'
+            report[destination].append(_setting_entry('working_space', old_working_space,
+                                                     bpy.data.colorspace.working_space,
+                                                     '色彩', 'File Working Space'))
         initial_values = {(owner, field): value for owner, field, value in old_settings}
         for owner, field, value in changes:
             old = initial_values[owner, field]
@@ -498,7 +523,7 @@ def setup_workspace(context):
         for collection, previous in zip(tracked, before):
             for item in set(collection) - previous:
                 collection.remove(item, do_unlink=True)
-        if bpy.data.colorspace.working_space != old_working_space:
+        if apply_render_settings and bpy.data.colorspace.working_space != old_working_space:
             _run(bpy.ops.wm.set_working_color_space,
                  working_space=old_working_space, convert_colors=True)
         for owner, field, value in reversed(old_settings):
@@ -517,34 +542,47 @@ def setup_workspace(context):
 class VIEW3D_OT_setup_workspace_visn(bpy.types.Operator):
     bl_idname = 'view3d.setup_workspace_visn'
     bl_label = '一键 setup 工作区'
-    bl_description = ('设置双引擎、ACES 与输出；空/原始场景完整搭建，已有工程只补缺少的'
+    bl_description = ('可选择全部设置、保留渲染参数或仅视窗调整；前两种模式为空/原始场景完整搭建，已有工程只补缺少的'
                       '相机、Sun 和天空，并显示具体改动报告；场景改动可撤销')
     bl_options = {'REGISTER', 'UNDO'}
+
+    setup_mode: bpy.props.EnumProperty(name='Setup 模式', items=_SETUP_MODES, default='FULL')
 
     @classmethod
     def poll(cls, context):
         space = context.space_data
-        if not space or space.type != 'VIEW_3D' or context.mode != 'OBJECT':
-            cls.poll_message_set('请在 3D 视图的物体模式运行')
+        if not space or space.type != 'VIEW_3D':
+            cls.poll_message_set('请在 3D 视图运行')
             return False
-        if getattr(space, 'local_view', None):
-            cls.poll_message_set('请先退出局部视图，再初始化工作区')
-            return False
-        return context.scene.is_editable
+        return True
 
     def execute(self, context):
+        # 仅视窗调整也适用于编辑/姿态模式、局部视图，不操作场景数据。
+        if self.setup_mode != 'VIEWPORT_ONLY':
+            if context.mode != 'OBJECT':
+                self.report({'WARNING'}, '请在物体模式运行场景 setup')
+                return {'CANCELLED'}
+            if getattr(context.space_data, 'local_view', None):
+                self.report({'WARNING'}, '请先退出局部视图，再初始化工作区')
+                return {'CANCELLED'}
+            if not context.scene.is_editable:
+                self.report({'WARNING'}, '当前场景不可编辑')
+                return {'CANCELLED'}
         region = next((r for r in context.area.regions if r.type == 'WINDOW'), None)
         if region is None:
             return {'CANCELLED'}
         try:
             with context.temp_override(region=region):
-                report = setup_workspace(context)
+                report = setup_workspace(context, self.setup_mode)
         except Exception as error:
             self.report({'ERROR'}, f'setup 未完成：{error}')
             return {'CANCELLED'}
         context.area.tag_redraw()
-        self.report({'INFO'}, f"setup 完成：修改 {len(report['changed'])} 项设置，"
-                    f"原本一致 {len(report['unchanged'])} 项")
+        if self.setup_mode == 'VIEWPORT_ONLY':
+            self.report({'INFO'}, 'setup 完成：仅调整当前视窗')
+        else:
+            self.report({'INFO'}, f"setup 完成：修改 {len(report['changed'])} 项设置，"
+                        f"原本一致 {len(report['unchanged'])} 项")
         if not bpy.app.background:
             try:
                 bpy.ops.wm.workspace_setup_report_visn('INVOKE_DEFAULT',

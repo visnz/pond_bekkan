@@ -435,7 +435,7 @@ def _p2e_set_local_matrix(obj, matrix):
 class P2E(bpy.types.Operator):
     bl_idname = "object.parent_to_empty_visn"
     bl_label = "所选物体 到上级"
-    bl_description = "单选时上级承接变换，子级位置/旋转归零、缩放归一；多选时在世界中心分组，子级记录相对差值，保留世界变换和子树"
+    bl_description = "单选时上级承接变换，子级位置/旋转归零、缩放归一；Shakify相机保留摇晃并隔离基准动画、插入运镜上级；多选时在世界中心分组，子级记录相对差值，保留世界变换和子树"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
@@ -450,6 +450,10 @@ class P2E(bpy.types.Operator):
         if any(not obj.is_editable for obj in objs):
             self.report({'WARNING'}, '所选包含不可编辑物体，未创建上级')
             return {'CANCELLED'}
+        from . import hierarchy_shakify
+        if len(objs)==1 and hierarchy_shakify.has_shakify(objs[0]):
+            return hierarchy_shakify.parent_camera(self,context,objs[0],
+                _p2e_set_local_matrix,_p2e_matrix_close,_p2e_transform_state)
         try:
             parent_inverse = parent.matrix_world.inverted() if parent else Matrix.Identity(4)
         except ValueError:

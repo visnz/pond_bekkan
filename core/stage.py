@@ -148,11 +148,19 @@ class StageClearAllFakeUsers(bpy.types.Operator):
 class FastCentreCamera(bpy.types.Operator):
     bl_idname = "object.fast_camera_visn"
     bl_label = "C-P摄像机组"
-    bl_description = "创建一个以选择物体为目标点的，中心点+PSR锁定的的摄像机"
+    bl_description = "选中Camera时复用原对象升级C-P，保留镜头参数/子级和当前构图、脱离旧父级；未选Camera时沿用视图新建；C-SP-ZT不变"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         objs = context.selected_objects
+        cameras=[o for o in objs if o.type=='CAMERA']
+        source=context.active_object if context.active_object in cameras else cameras[0] if len(cameras)==1 else None
+        if source is not None:
+            from .camera_rig import upgrade_cp
+            return upgrade_cp(self,context,source)
+        if cameras:
+            self.report({'WARNING'},'请激活要升级的摄像机')
+            return {'CANCELLED'}
         loc = centro_global(objs) if objs else (0, 0, 0)
 
         # 创建摄像机并对齐当前视图
@@ -167,6 +175,8 @@ class FastCentreCamera(bpy.types.Operator):
                            rotation=cam.rotation_euler)
         camP = context.active_object
         camP.name = 'Camera Protection'
+        from .empty_cleanup import mark_control_empty
+        mark_control_empty(camP,'camera.cp.protection')
         bpy.ops.object.constraint_add(type='DAMPED_TRACK')
         cam.select_set(True)
         bpy.ops.object.parent_no_inverse_set(keep_transform=True)
@@ -176,6 +186,7 @@ class FastCentreCamera(bpy.types.Operator):
         bpy.ops.object.add(type='EMPTY', location=loc)
         camC = context.active_object
         camC.name = 'Camera Central'
+        mark_control_empty(camC,'camera.cp.central')
         camP.select_set(True)
         bpy.ops.object.parent_no_inverse_set(keep_transform=True)
         camP.select_set(False)
