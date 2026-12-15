@@ -278,10 +278,18 @@ class OpenProjectFolderOperator(bpy.types.Operator):
 class AddLightWithConstraint(bpy.types.Operator):
     bl_idname = "object.add_light_with_constraint"
     bl_label = "中心约束灯光"
-    bl_description = "在所选物体的位置创建一个空对象，并在其下级创建一个灯光，设置 Damped Track 约束"
+    bl_description = "选择灯光时沿其本地-Z命中表面，复用原灯光建立中心约束；其他物体仍在所选中心新建约束灯光"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
+        lights = [obj for obj in context.selected_objects if obj.type == 'LIGHT']
+        if lights:
+            light = context.active_object if context.active_object in lights else lights[0] if len(lights) == 1 else None
+            if light is None:
+                self.report({'WARNING'}, '请选择或激活唯一要绑定的灯光')
+                return {'CANCELLED'}
+            from .light_surface_target import execute_existing_light
+            return execute_existing_light(self, context, light)
         objs = context.selected_objects
         if not objs:
             self.report({'WARNING'}, "没有选中的物体")

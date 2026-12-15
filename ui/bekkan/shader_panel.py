@@ -32,6 +32,10 @@ class BEKKAN_PT_shader_scripts(bpy.types.Panel):
             layout.operator('material.import_fab_visn', text='导入Fab材质', icon='IMPORT')
             layout.operator('material.import_fab_decal_visn', icon='IMPORT')
             layout.operator('node.arrange_material_visn', text='整理', icon='NODETREE')
+            layout.operator('node.bake_replace_output_visn', icon='RENDER_STILL')
+            tree = current_material_tree(context)
+            if tree.nodes.active and tree.nodes.active.get('pond_bake_backup'):
+                layout.operator('node.restore_baked_output_visn', icon='LOOP_BACK')
             layout.operator('node.selected_images_non_color_visn', text='图片转Non-Color', icon='IMAGE_DATA')
             layout.operator('node.mark_texture_resolution_visn', icon='IMAGE_DATA')
             sizes = layout.row(align=True)
