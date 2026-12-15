@@ -1,5 +1,6 @@
 # 别馆 Shader 脚本：只在当前材质的当前编辑层工作。
 from collections import defaultdict, deque
+from graphlib import CycleError, TopologicalSorter
 import bpy
 from . import image_downscale, texture_resolution
 
@@ -41,7 +42,7 @@ def _owner_at_level(node, parent):
     return node
 
 
-def _layout_level(nodes, sizes, links, horizontal_gap, vertical_gap):
+def _layout_level(nodes, sizes, links, horizontal_gap, vertical_gap, *, frame_layout=False):
     """按到末端的最长距离分列，按下游位置/输入插口顺序排列分支。"""
     outgoing = {node: set() for node in nodes}
     incoming = {node: set() for node in nodes}
@@ -66,6 +67,9 @@ def _layout_level(nodes, sizes, links, horizontal_gap, vertical_gap):
             if degree[source] == 0:
                 queue.append(source)
     if processed != len(nodes):
+        if frame_layout:
+            return _layout_frame_blocks(nodes, sizes, links, outgoing, incoming,
+                                        horizontal_gap, vertical_gap)
         raise ValueError('存在循环连线或交叉回连的框架，请先检查连线或调整框架分组')
 
     # 各个互不相连的网络分开摆放，未连接的备用节点也会保留。
@@ -131,11 +135,85 @@ def _layout_level(nodes, sizes, links, horizontal_gap, vertical_gap):
     return positions, (total_width, max(0, total_height - vertical_gap * 2))
 
 
+def _layout_frame_blocks(nodes, sizes, links, outgoing, incoming, horizontal_gap, vertical_gap):
+    """把相互可达的布局单元合成一块，块内按名称纵向排放。"""
+    visited, finished = set(), []
+    for node in nodes:
+        if node in visited:
+            continue
+        visited.add(node)
+        pending = [(node, iter(outgoing[node]))]
+        while pending:
+            current, targets = pending[-1]
+            target = next(targets, None)
+            if target is None:
+                finished.append(current)
+                pending.pop()
+            elif target not in visited:
+                visited.add(target)
+                pending.append((target, iter(outgoing[target])))
+
+    owners, blocks, block_sizes = {}, {}, {}
+    for node in reversed(finished):
+        if node in owners:
+            continue
+        members, pending = [], [node]
+        owners[node] = node
+        while pending:
+            current = pending.pop()
+            members.append(current)
+            for source in incoming[current]:
+                if source not in owners:
+                    owners[source] = node
+                    pending.append(source)
+        members.sort(key=lambda member: (member.type not in {'OUTPUT_MATERIAL', 'GROUP_OUTPUT'},
+                                         member.name))
+        # 沿用真实节点作为计算代表，以保留外围算法的输出优先级。
+        representative = members[0]
+        blocks[representative] = members
+        for member in members:
+            owners[member] = representative
+        width = max(sizes[member][0] for member in members)
+        height = sum(sizes[member][1] for member in members) + vertical_gap * (len(members) - 1)
+        block_sizes[representative] = (width, height)
+
+    block_links = [(owners[source], owners[target], port) for source, target, port in links
+                   if owners[source] != owners[target]]
+    block_positions, size = _layout_level(list(blocks), block_sizes, block_links,
+                                         horizontal_gap, vertical_gap)
+    positions = {}
+    for block, members in blocks.items():
+        x, y = block_positions[block]
+        for member in members:
+            positions[member] = (x, y)
+            y -= sizes[member][1] + vertical_gap
+    return positions, size
+
+
+def _check_shader_cycles(nodes, links):
+    dependencies = TopologicalSorter()
+    for node in nodes:
+        dependencies.add(node)
+    # Blender 会把闭环中的连线标记为无效，仍需检查这些实际插口连接。
+    for link in links:
+        dependencies.add(link.to_socket.node, link.from_socket.node)
+    try:
+        dependencies.prepare()
+    except CycleError as error:
+        cycle = error.args[1]
+        names = [node.name for node in cycle[:6]]
+        if len(cycle) > 6:
+            names.extend(('…', cycle[-1].name))
+        raise ValueError('检测到节点循环连线：' + ' → '.join(names)) from None
+
+
 def arrange_shader_tree(tree, horizontal_gap=110.0, vertical_gap=65.0, ui_scale=1.0):
     """只改变本层节点位置及框架尺寸，不进入引用的节点组，不改连线/参数。"""
     nodes = list(tree.nodes)
     if not nodes:
         return 0
+    node_links = list(tree.links)
+    _check_shader_cycles(nodes, node_links)
     children = defaultdict(list)
     for node in nodes:
         children[node.parent].append(node)
@@ -143,7 +221,7 @@ def arrange_shader_tree(tree, horizontal_gap=110.0, vertical_gap=65.0, ui_scale=
     planned = {}
     frame_sizes = {}
     links = [(link.from_node, link.to_node, list(link.to_node.inputs).index(link.to_socket))
-             for link in tree.links]
+             for link in node_links]
 
     def plan(parent):
         siblings = children[parent]
@@ -164,7 +242,8 @@ def arrange_shader_tree(tree, horizontal_gap=110.0, vertical_gap=65.0, ui_scale=
             target = _owner_at_level(target, parent)
             if source in siblings and target in siblings and source != target:
                 level_links.append((source, target, port))
-        positions, size = _layout_level(siblings, sizes, level_links, horizontal_gap, vertical_gap)
+        positions, size = _layout_level(siblings, sizes, level_links, horizontal_gap, vertical_gap,
+                                       frame_layout=True)
         planned.update(positions)
         return size
 

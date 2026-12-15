@@ -1,4 +1,4 @@
-"""Shader/几何节点共用的小工具，只处理当前编辑层。"""
+"""着色器、几何节点和合成器共用的小工具，只处理当前编辑层。"""
 import uuid
 
 import bpy
@@ -7,8 +7,17 @@ from .shader_tools import current_material_tree
 from .geometry_tools import current_geometry_tree
 
 
+def current_compositor_tree(context):
+    space = context.space_data
+    if not space or space.type != 'NODE_EDITOR' or space.tree_type != 'CompositorNodeTree':
+        return None
+    tree = space.edit_tree
+    return tree if tree and tree.bl_idname == 'CompositorNodeTree' else None
+
+
 def current_tool_tree(context):
-    return current_material_tree(context) or current_geometry_tree(context)
+    return (current_material_tree(context) or current_geometry_tree(context)
+            or current_compositor_tree(context))
 
 
 def is_annotation_node(node):
@@ -16,8 +25,8 @@ def is_annotation_node(node):
 
 
 def labels_to_names(tree):
-    if tree is None or tree.bl_idname not in {'ShaderNodeTree', 'GeometryNodeTree'}:
-        raise ValueError('请打开材质或几何节点编辑器')
+    if tree is None or tree.bl_idname not in {'ShaderNodeTree', 'GeometryNodeTree', 'CompositorNodeTree'}:
+        raise ValueError('请打开材质、几何节点或合成节点树')
     if not tree.is_editable:
         raise ValueError('当前节点树不可编辑，请先制作本地副本')
     nodes = [node for node in tree.nodes if not is_annotation_node(node)]
@@ -58,7 +67,7 @@ class NODE_OT_labels_to_names_visn(bpy.types.Operator):
     def poll(cls, context):
         tree = current_tool_tree(context)
         if tree is None:
-            cls.poll_message_set('请在材质或几何节点编辑器中打开节点树')
+            cls.poll_message_set('请在材质、几何节点或合成编辑器中打开节点树')
             return False
         if not tree.is_editable:
             cls.poll_message_set('当前节点树不可编辑')

@@ -1,4 +1,4 @@
-"""隔离后台：原生重命名、驱动/动画路径、非递归组内部与几何结果保护。"""
+"""隔离后台：节点编辑器入口、原生重命名和当前编辑层边界。"""
 import importlib
 from pathlib import Path
 import sys
@@ -8,6 +8,7 @@ import bpy
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 tools = importlib.import_module(ROOT.name + '.core.node_tools')
+panels = importlib.import_module(ROOT.name + '.ui.bekkan.geometry_panel')
 
 
 def topology(tree):
@@ -123,6 +124,7 @@ check(geometry)
 bpy.context.view_layer.update()
 assert tuple(tuple(v) for v in cube.evaluated_get(bpy.context.evaluated_depsgraph_get()).bound_box) == before
 tools.register()
+panels.register()
 try:
     area = next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D')
     area.type = 'NODE_EDITOR'
@@ -136,8 +138,38 @@ try:
         space.tree_type = 'GeometryNodeTree'
         space.path.clear()
         space.path.start(geometry)
+        assert panels.BEKKAN_PT_geometry_scripts.poll(bpy.context)
+        assert not panels.BEKKAN_PT_compositor_scripts.poll(bpy.context)
         assert bpy.ops.node.labels_to_names_visn.poll()
         assert bpy.ops.node.labels_to_names_visn() == {'FINISHED'}
+
+        compositor = bpy.data.node_groups.new('Labels compositor', 'CompositorNodeTree')
+        bpy.context.scene.compositing_node_group = compositor
+        inner = bpy.data.node_groups.new('Inner compositor', 'CompositorNodeTree')
+        group = compositor.nodes.new('CompositorNodeGroup')
+        group.node_tree = inner
+        group.label, group.show_options = '外层合成组', False
+        frame = compositor.nodes.new('NodeFrame')
+        frame.label, frame.show_options = '框架备注', False
+        nested_frame = inner.nodes.new('NodeFrame')
+        nested_frame.label = '组内备注'
+        nested = inner.nodes.new('CompositorNodeGroup')
+        nested.node_tree = bpy.data.node_groups.new('Leaf compositor', 'CompositorNodeTree')
+        nested.label, nested.show_options = '当前组内节点', False
+        space.tree_type = 'CompositorNodeTree'
+        space.path.start(compositor)
+        assert panels.BEKKAN_PT_compositor_scripts.poll(bpy.context)
+        assert not panels.BEKKAN_PT_geometry_scripts.poll(bpy.context)
+        assert bpy.ops.node.labels_to_names_visn() == {'FINISHED'}
+        assert group.name == '外层合成组' and group.label == '' and group.show_options
+        assert frame.label == '框架备注' and not frame.show_options
+        assert nested.label == '当前组内节点' and not nested.show_options
+        space.path.append(inner, node=group)
+        assert panels.BEKKAN_PT_compositor_scripts.poll(bpy.context)
+        assert bpy.ops.node.labels_to_names_visn() == {'FINISHED'}
+        assert nested.name == '当前组内节点' and nested.label == '' and nested.show_options
+        assert nested_frame.label == '组内备注'
 finally:
+    panels.unregister()
     tools.unregister()
 print('PASS_NODE_LABELS', bpy.app.version_string)

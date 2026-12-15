@@ -42,18 +42,63 @@ def topology(tree):
             for l in tree.links}
 
 
-def check_layout(tree):
+def check_layout(tree, *, left_to_right=True, ui_scale=1):
     for a, b in combinations(tree.nodes, 2):
         if a.parent != b.parent:
             continue
-        aw, ah = tools._node_size(a, 1)
-        bw, bh = tools._node_size(b, 1)
+        aw, ah = tools._node_size(a, ui_scale)
+        bw, bh = tools._node_size(b, ui_scale)
         x_overlap = min(a.location.x + aw, b.location.x + bw) - max(a.location.x, b.location.x)
         y_overlap = min(a.location.y, b.location.y) - max(a.location.y - ah, b.location.y - bh)
         assert x_overlap <= 0 or y_overlap <= 0, (a.name, b.name, 'overlap')
+    if not left_to_right:
+        return
     for link in tree.links:
         if link.from_node.parent == link.to_node.parent:
             assert link.to_node.location.x >= link.from_node.location.x + tools._node_size(link.from_node, 1)[0]
+
+
+def canvas(tree):
+    return {n.name: (tuple(n.location), n.width, n.height, n.parent.name if n.parent else None)
+            for n in tree.nodes}
+
+
+def frame_return(tree, nested=False):
+    frame = tree.nodes.new('NodeFrame')
+    if nested:
+        frame.parent = tree.nodes.new('NodeFrame')
+    a, b, c = [tree.nodes.new('ShaderNodeMath') for _ in range(3)]
+    a.name, b.name, c.name = 'A', 'B', 'C'
+    a.parent, b.parent, c.parent = frame, frame.parent, frame
+    a.inputs[0].default_value = .35
+    a.inputs[1].default_value = .15
+    b.operation = 'MULTIPLY'
+    b.inputs[1].default_value = .6
+    c.inputs[1].default_value = .1
+    tree.links.new(a.outputs[0], b.inputs[0])
+    tree.links.new(b.outputs[0], c.inputs[0])
+    return a, b, c
+
+
+def check_frame_return(tree, a, b, c, output, run):
+    parents = {n: n.parent for n in tree.nodes}
+    old = canvas(tree)
+    old_anchor = output.location_absolute.copy()
+    old_topology = topology(tree)
+    old_params = [(n.operation, tuple(s.default_value for s in n.inputs)) for n in (a, b, c)]
+    old_selection = {n: n.select for n in tree.nodes}
+    run()
+    assert canvas(tree) != old
+    check_layout(tree, left_to_right=False)
+    assert c.parent == a.parent != b.parent
+    assert output.location_absolute == old_anchor
+    assert topology(tree) == old_topology
+    assert {n: n.parent for n in tree.nodes} == parents
+    assert [(n.operation, tuple(s.default_value for s in n.inputs)) for n in (a, b, c)] == old_params
+    assert {n: n.select for n in tree.nodes} == old_selection
+    arranged = canvas(tree)
+    run()
+    assert canvas(tree) == arranged
 
 
 addon.register()
@@ -125,19 +170,55 @@ try:
         node.select = False
     assert tools.selected_images_to_non_color(tree) == (0, 0, 0)
 
-    # 循环图取消前不改变任何位置。
+    # 材质顶层：真实信号 A → B → C，折叠框架后才形成 Frame → B → Frame。
+    top = bpy.data.materials.new('Frame return material').node_tree
+    a, b, c = frame_return(top)
+    top_shader = next(n for n in top.nodes if n.type == 'BSDF_PRINCIPLED')
+    top_output = next(n for n in top.nodes if n.type == 'OUTPUT_MATERIAL')
+    top.links.new(c.outputs[0], top_shader.inputs['Roughness'])
+    check_frame_return(top, a, b, c, top_output, lambda: tools.arrange_shader_tree(top))
+
+    # 共享组的嵌套框架：只整理当前组画布，两个外层材质和组内引用的其他树都保留。
+    shared = bpy.data.node_groups.new('Shared frame return', 'ShaderNodeTree')
+    shared.interface.new_socket(name='Result', in_out='OUTPUT', socket_type='NodeSocketFloat')
+    output = shared.nodes.new('NodeGroupOutput')
+    a, b, c = frame_return(shared, nested=True)
+    shared.links.new(c.outputs[0], output.inputs['Result'])
+    spare_group = shared.nodes.new('ShaderNodeGroup')
+    spare_group.node_tree = group_tree
+    materials = [bpy.data.materials.new(name) for name in ('Owner A', 'Owner B')]
+    instances = [owner.node_tree.nodes.new('ShaderNodeGroup') for owner in materials]
+    for instance in instances:
+        instance.node_tree = shared
+    old_owners = [canvas(owner.node_tree) for owner in materials]
+    other_canvas = canvas(group_tree)
+    interface = [(item.identifier, item.name) for item in shared.interface.items_tree]
+    space.type, space.tree_type, space.id, space.edit_tree = 'NODE_EDITOR', 'ShaderNodeTree', materials[0], shared
+    assert tools.current_material_tree(context) == shared
+    check_frame_return(shared, a, b, c, output,
+                       lambda: tools.arrange_shader_tree(tools.current_material_tree(context)))
+    assert instances[0].node_tree == instances[1].node_tree == shared
+    assert [canvas(owner.node_tree) for owner in materials] == old_owners
+    assert canvas(group_tree) == other_canvas
+    assert [(item.identifier, item.name) for item in shared.interface.items_tree] == interface
+
+    # 真实循环图取消前不改变任何位置、框架尺寸或父级。
     cycle = bpy.data.node_groups.new('CycleGuard', 'ShaderNodeTree')
     a, b = cycle.nodes.new('ShaderNodeMath'), cycle.nodes.new('ShaderNodeMath')
+    frame = cycle.nodes.new('NodeFrame')
+    frame.shrink = False
+    frame.width, frame.height = 531, 422
+    a.parent = frame
     cycle.links.new(a.outputs[0], b.inputs[0])
     cycle.links.new(b.outputs[0], a.inputs[0])
-    before = {n.name: tuple(n.location) for n in cycle.nodes}
+    before = canvas(cycle)
     try:
         tools.arrange_shader_tree(cycle)
-    except ValueError:
-        pass
+    except ValueError as error:
+        assert '循环' in str(error) and a.name in str(error) and b.name in str(error)
     else:
         raise AssertionError('循环图应给出可理解的取消结果')
-    assert before == {n.name: tuple(n.location) for n in cycle.nodes}
+    assert before == canvas(cycle)
 
     icons = bpy.types.UILayout.bl_rna.functions['operator'].parameters['icon'].enum_items
     assert 'NODETREE' in icons and 'IMAGE_DATA' in icons
