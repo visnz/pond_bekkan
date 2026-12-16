@@ -18,12 +18,15 @@ class BEKKAN_PT_light_compose(bpy.types.Panel):
 
     def draw(self, context):
         col = self.layout.column(align=True)
-        col.operator('object.add_light_with_constraint', icon='LIGHT_SPOT')
-        col.operator('object.create_invisible_blocker_visn', icon='MESH_PLANE')
-        col.operator('object.create_tyndall_cone_visn', icon='MESH_CONE')
-        col.operator('camera.create_volume_probe_visn', icon='LIGHTPROBE_VOLUME')
-        col.operator('object.create_ev_absorber_visn', icon='CUBE')
-        col.operator('object.bake_ev_absorbers_visn', icon='LIGHTPROBE_VOLUME')
+        row = col.row(align=True)
+        row.operator('object.add_light_with_constraint', icon='LIGHT_SPOT')
+        row.operator('object.create_invisible_blocker_visn', text='隐形遮光板', icon='MESH_PLANE')
+        row = col.row(align=True)
+        row.operator('object.create_tyndall_cone_visn', text='丁达尔光柱', icon='MESH_CONE')
+        row.operator('camera.create_volume_probe_visn', text='相机体积探针', icon='LIGHTPROBE_VOLUME')
+        row = col.row(align=True)
+        row.operator('object.create_ev_absorber_visn', text='添加吸光体', icon='CUBE')
+        row.operator('object.bake_ev_absorbers_visn', icon='LIGHTPROBE_VOLUME')
         col.operator('object.create_gradient_empty_visn', icon='EMPTY_SINGLE_ARROW')
         col.operator('material.base_color_direct_visn', icon='NODE_MATERIAL')
 

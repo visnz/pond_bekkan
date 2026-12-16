@@ -2,7 +2,7 @@
 import bpy
 
 from ...core.geometry_tools import current_geometry_tree
-from ...core.node_tools import current_compositor_tree
+from ...core.shader_tools import current_compositor_tree
 
 
 class BEKKAN_PT_geometry_scripts(bpy.types.Panel):
@@ -17,9 +17,9 @@ class BEKKAN_PT_geometry_scripts(bpy.types.Panel):
         return current_geometry_tree(context) is not None
 
     def draw(self, context):
-        column = self.layout.column(align=True)
-        column.operator('node.expose_group_inputs_visn', icon='NODETREE')
-        column.operator('node.labels_to_names_visn')
+        row = self.layout.row(align=True)
+        row.operator('node.expose_group_inputs_visn', text='封装节点入口', icon='NODETREE')
+        row.operator('node.labels_to_names_visn')
 
 
 class BEKKAN_PT_compositor_scripts(bpy.types.Panel):
@@ -34,7 +34,9 @@ class BEKKAN_PT_compositor_scripts(bpy.types.Panel):
         return current_compositor_tree(context) is not None
 
     def draw(self, context):
-        self.layout.operator('node.labels_to_names_visn')
+        row = self.layout.row(align=True)
+        row.operator('node.arrange_material_visn', text='整理', icon='NODETREE')
+        row.operator('node.labels_to_names_visn')
 
 
 def register():

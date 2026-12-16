@@ -9,6 +9,7 @@ import bpy  # type: ignore
 import platform
 import subprocess
 from .empty_cleanup import mark_control_empty
+from .unselectable import locate_in_outliner
 
 # 插件根目录（core/render_preset.py 上两级 = 包根）
 _ADDON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -614,6 +615,52 @@ def update_current_settings_display(cam, scene, preset_name="HD"):
     current_obj.name = f"Current: {preset_name} [xy={render.resolution_x}x{render.resolution_y}@{render.resolution_percentage}%, sp={current_samples}, Rng={scene.frame_start}-{scene.frame_end}@{scene.frame_step}, {path_type}]"
 
 
+class RENDER_OT_locate_active_camera_visn(Operator):
+    bl_idname = 'render.locate_active_camera_visn'
+    bl_label = '定位渲染相机'
+    bl_description = '选中场景当前的渲染相机，并在大纲视图中展开其所在层级'
+    bl_options = {'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        if context.scene is None or context.scene.camera is None:
+            cls.poll_message_set('当前场景没有渲染相机')
+            return False
+        if context.mode != 'OBJECT':
+            cls.poll_message_set('请在物体模式定位渲染相机')
+            return False
+        return True
+
+    def execute(self, context):
+        camera = context.scene.camera
+        layer = context.view_layer
+        if camera.name not in layer.objects or not camera.visible_get(view_layer=layer) or camera.hide_select:
+            self.report({'WARNING'}, '渲染相机当前隐藏、禁选或不在此视图层')
+            return {'CANCELLED'}
+
+        selected = tuple(context.selected_objects)
+        active = layer.objects.active
+        was_selected = camera.select_get(view_layer=layer)
+        try:
+            camera.select_set(True, view_layer=layer)
+            if not camera.select_get(view_layer=layer):
+                raise ValueError('当前无法选中渲染相机，请检查集合的选择限制')
+            for obj in selected:
+                if obj != camera:
+                    obj.select_set(False, view_layer=layer)
+            layer.objects.active = camera
+            if not locate_in_outliner(context, camera):
+                raise ValueError('未找到可定位的大纲视图，请打开一个大纲视图后重试')
+        except (ValueError, RuntimeError) as error:
+            camera.select_set(was_selected, view_layer=layer)
+            for obj in selected:
+                obj.select_set(True, view_layer=layer)
+            layer.objects.active = active
+            self.report({'WARNING'}, str(error))
+            return {'CANCELLED'}
+        return {'FINISHED'}
+
+
 _classes = (
     RenderPresetSettings,
     RENDER_OT_create_presets,
@@ -621,6 +668,7 @@ _classes = (
     RENDER_OT_open_output_folder,
     RENDER_OT_open_addon_folder,
     RENDER_OT_sync_from_scene,
+    RENDER_OT_locate_active_camera_visn,
 )
 
 

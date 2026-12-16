@@ -11,8 +11,9 @@ from .prefs import module_enabled
 
 def draw_controls(layout,context):
     box=layout.column(align=True)
-    box.operator('anim.keyframe_audit_visn',text='检查Graph选中关键帧').scope='SELECTED'
-    box.operator('anim.keyframe_audit_visn',text='扫描全文件Action').scope='FILE'
+    row = box.row(align=True)
+    row.operator('anim.keyframe_audit_visn', text='检查所选关键帧').scope='SELECTED'
+    row.operator('anim.keyframe_audit_visn', text='扫描全文件 Action').scope='FILE'
     if audit.last_report():
         box.operator('wm.keyframe_audit_report_visn',text='查看候选报告',icon='VIEWZOOM')
     else:

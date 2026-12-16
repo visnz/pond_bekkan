@@ -40,7 +40,10 @@ area.spaces.active.show_region_ui = True
 bpy.context.preferences.view.show_splash = False
 scene.objects['Cube'].hide_render = True
 scene.objects['Camera'].hide_viewport = True
-helper = bpy.data.objects.new('AAA_Helper', bpy.data.meshes.new('Helper'))
+volume = bpy.data.objects.new('Volume', bpy.data.volumes.new('Volume'))
+scene.collection.objects.link(volume)
+volume.hide_viewport = True
+helper = bpy.data.objects.new('AAA_Helper', scene.objects['Cube'].data)
 scene.collection.objects.link(helper)
 helper.hide_render = True
 scene.visibility_audit.exclusions = 'aaa,bbb,ccc'
@@ -68,17 +71,17 @@ def advance():
                 next(r for r in area.regions if r.type == 'UI').active_panel_category = '别馆'
             elif step == 1:
                 assert bpy.ops.view3d.check_visibility_visn() == {'FINISHED'}
-                assert {item.object.name for item in props.results} == {'Camera', 'Cube'}
+                assert {item.object.name for item in props.results} == {'Volume', 'Cube'}
                 assert props.ignored_absorbers == 1 and props.ignored_keywords == 1
             elif step == 2:
                 assert state['list_draws'] > 0
                 bpy.ops.screen.screenshot(filepath=str(directory / 'mismatches.png'))
-                assert bpy.ops.view3d.activate_visibility_result_visn(object_name='Camera') == {'FINISHED'}
-                assert bpy.context.view_layer.objects.active == scene.objects['Camera']
-                assert scene.objects['Camera'].hide_viewport
+                assert bpy.ops.view3d.activate_visibility_result_visn(object_name='Volume') == {'FINISHED'}
+                assert bpy.context.view_layer.objects.active == volume
+                assert volume.hide_viewport
             elif step == 3:
                 scene.objects['Cube'].hide_render = False
-                props.exclusions = 'aaa,bbb,ccc,Camera'
+                props.exclusions = 'aaa,bbb,ccc,Volume'
                 assert len(props.results) == 2
             elif step == 4:
                 bpy.ops.screen.screenshot(filepath=str(directory / 'needs-refresh.png'))

@@ -18,10 +18,11 @@ class VIEW3D_PT_outline_visn(bpy.types.Panel):
         return module_enabled("show_toon_outline")
 
     def draw(self, context):
-        col = self.layout.column()
-        col.operator("object.oh_outline", icon='ADD', text="Add/Set Outline")
-        col.operator("object.oh_adjust", icon='ARROW_LEFTRIGHT', text="Adjust Outline")
-        col.operator("object.oh_remove", icon='PANEL_CLOSE', text="Remove Outline")
+        col = self.layout.column(align=True)
+        row = col.row(align=True)
+        row.operator("object.oh_outline", icon='ADD', text="创建描边")
+        row.operator("object.oh_adjust", icon='ARROW_LEFTRIGHT', text="调整描边")
+        col.operator("object.oh_remove", icon='PANEL_CLOSE', text="移除描边")
 
 
 _classes = (

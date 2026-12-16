@@ -3,16 +3,8 @@ import uuid
 
 import bpy
 
-from .shader_tools import current_material_tree
+from .shader_tools import current_compositor_tree, current_material_tree
 from .geometry_tools import current_geometry_tree
-
-
-def current_compositor_tree(context):
-    space = context.space_data
-    if not space or space.type != 'NODE_EDITOR' or space.tree_type != 'CompositorNodeTree':
-        return None
-    tree = space.edit_tree
-    return tree if tree and tree.bl_idname == 'CompositorNodeTree' else None
 
 
 def current_tool_tree(context):

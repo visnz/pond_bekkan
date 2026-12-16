@@ -209,13 +209,15 @@ class VIEW3D_PT_parents_visn(BekkanPanelBase, bpy.types.Panel):
 
     def draw(self, context):
         col = self.layout.column(align=True)
-        col.operator("object.parent_to_empty_visn", icon='EMPTY_AXIS')
+        row = col.row(align=True)
+        row.operator("object.parent_to_empty_visn", text="所选打组", icon='EMPTY_AXIS')
+        row.operator("object.parent_to_empty_visn_individual", text="分别打组", icon='EMPTY_DATA')
         col.operator("object.parent_to_empty_anim_visn", text="单体迁移动画 到上级", icon='EMPTY_AXIS')
-        col.operator("object.parent_to_empty_visn_individual", icon='EMPTY_DATA')
         col.operator("pond.select_parents", text="选择所有上级", icon='SELECT_SET')
         col.operator("object.release_all_children_to_subparent_visn", icon='UNLINKED')
-        col.operator("object.solo_pick_visn", icon='EXPORT')
-        col.operator("object.solo_pick_delete_visn", icon='TRASH')
+        row = col.row(align=True)
+        row.operator("object.solo_pick_visn", icon='EXPORT')
+        row.operator("object.solo_pick_delete_visn", icon='TRASH')
 
 
 class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
@@ -234,8 +236,9 @@ class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
         row.operator('wm.workspace_setup_report_visn', text='', icon='INFO')
         col.operator('scene.collection_lookdev_visn', icon='SCENE_DATA')
         col.separator()
-        col.operator("object.fast_camera_visn", icon='CAMERA_DATA')
-        col.operator("object.cspzt_camera_visn", icon='VIEW_CAMERA')
+        row = col.row(align=True)
+        row.operator("object.fast_camera_visn", text="C-P 机组", icon='CAMERA_DATA')
+        row.operator("object.cspzt_camera_visn", text="C-SP-ZT 机组", icon='VIEW_CAMERA')
         from ...core.stage import camera_space_enabled
         camera_mode = camera_space_enabled(context.scene)
         row = col.row(align=True)
@@ -249,14 +252,15 @@ class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
         elif (context.scene.transform_orientation_slots[0].type == 'VIEW'
               and context.scene.tool_settings.transform_pivot_point == 'CURSOR'):
             col.label(text='当前是 View / 3D Cursor，但没有恢复记录', icon='ERROR')
-        col.operator("object.delete_empty_null_visn", icon='X')
         col.operator("camera.create_focus_object", icon='VIEW_CAMERA')
         col.operator("object.checkerboard_layout_visn", icon='MESH_GRID')
         col.operator("object.legacy_fbx_import_visn", icon='IMPORT')
         row = col.row(align=True)
         row.operator("object.anchor_to_top_visn", text="锚点到顶部中心", icon='ANCHOR_TOP')
         row.operator("object.anchor_to_bottom_visn", text="锚点到底部中心", icon='ANCHOR_BOTTOM')
-        col.operator("object.clear_all_fake_users_visn", icon='X')
+        row = col.row(align=True)
+        row.operator("object.delete_empty_null_visn", text="清理空对象", icon='X')
+        row.operator("object.clear_all_fake_users_visn", text="清除 Fake User", icon='X')
         col.separator()
         row = col.row(align=True)
         row.operator('wm.audit_file_size_visn', icon='FILE_BLEND')
@@ -272,16 +276,11 @@ class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
             box = self.layout.box()
             box.label(text=f'上次检查：{len(props.results)} 个不一致',
                       icon='ERROR' if props.results else 'CHECKMARK')
-            box.label(text=f'视图层：{props.scanned_layer}')
             if props.exclusions != props.scanned_exclusions or context.view_layer.name != props.scanned_layer:
                 box.label(text='排除项或视图层已更改，请重新检查', icon='INFO')
             if props.results:
-                row = box.row()
-                row.label(text='点击名称定位；右侧为检查时状态')
                 box.template_list('BEKKAN_UL_visibility_audit', '', props, 'results',
                                   props, 'index', rows=min(6, len(props.results)))
-            box.label(text=f'已排除：吸光体 {props.ignored_absorbers} / 关键词 {props.ignored_keywords}')
-            box.label(text='调整可见性后，请再次点击检查')
 
 
 class BEKKAN_UL_visibility_audit(bpy.types.UIList):
@@ -313,9 +312,9 @@ class VIEW3D_PT_texture_visn(BekkanPanelBase, bpy.types.Panel):
         layout.operator("index.build_texture_index", icon='FILE_REFRESH')
         layout.label(text="选择要查找的贴图:")
         layout.prop_search(props, "texture_search_image", bpy.data, "images", text="")
-        layout.operator("index.find_materials", icon='VIEWZOOM')
-        layout.operator("index.select_objects_with_texture",
-                        text="选中该贴图的材质对象", icon='OBJECT_DATA')
+        row = layout.row(align=True)
+        row.operator("index.find_materials", text="查找材质", icon='VIEWZOOM')
+        row.operator("index.select_objects_with_texture", text="选中对象", icon='OBJECT_DATA')
 
 
 class VIEW3D_PT_rig_animation_visn(BekkanPanelBase, bpy.types.Panel):
@@ -327,11 +326,11 @@ class VIEW3D_PT_rig_animation_visn(BekkanPanelBase, bpy.types.Panel):
         return module_enabled('show_rig_animation')
 
     def draw(self, context):
-        col = self.layout.column(align=True)
-        col.enabled = context.mode == 'POSE' and context.active_object is not None and context.active_object.type == 'ARMATURE'
-        col.operator('pose.swap_limb_pose_visn', text='左右手姿态交换', icon='ARMATURE_DATA').part = 'ARMS'
-        col.operator('pose.swap_limb_pose_visn', text='左右腿姿态交换', icon='ARMATURE_DATA').part = 'LEGS'
-        if not col.enabled:
+        row = self.layout.row(align=True)
+        row.enabled = context.mode == 'POSE' and context.active_object is not None and context.active_object.type == 'ARMATURE'
+        row.operator('pose.swap_limb_pose_visn', text='左右手姿态交换', icon='ARMATURE_DATA').part = 'ARMS'
+        row.operator('pose.swap_limb_pose_visn', text='左右腿姿态交换', icon='ARMATURE_DATA').part = 'LEGS'
+        if not row.enabled:
             self.layout.label(text='请选中骨架并进入姿态模式', icon='INFO')
 
 
@@ -388,8 +387,9 @@ class VIEW3D_PT_breath_visn(BekkanPanelBase, bpy.types.Panel):
         lay.label(text='胸腔：' + ctrl.get('chest', ''))
         if ctrl.get('abdomen'):
             lay.label(text='腹部：' + ctrl['abdomen'])
-        lay.operator('visn_breath.view_layer', icon='NLA')
-        lay.operator('visn_breath.remove', icon='TRASH')
+        row = lay.row(align=True)
+        row.operator('visn_breath.view_layer', text='查看呼吸层', icon='NLA')
+        row.operator('visn_breath.remove', text='移除呼吸', icon='TRASH')
 
 
 class VIEW3D_PT_anime_autosway_visn(BekkanPanelBase, bpy.types.Panel):
@@ -420,9 +420,9 @@ class VIEW3D_PT_anime_autosway_visn(BekkanPanelBase, bpy.types.Panel):
         box.prop(props, "my_staggeredFrames")
         box.prop(props, "my_offsetFrame")
 
-        col = layout.column(align=True)
-        col.operator("autosway.add_sway", icon='DRIVER')
-        col.operator("autosway.clear_sway", text='清除选中及子级摆动', icon='TRASH')
+        row = layout.row(align=True)
+        row.operator("autosway.add_sway", text='添加摆动', icon='DRIVER')
+        row.operator("autosway.clear_sway", text='清除摆动', icon='TRASH')
 
         self._draw_control_groups(layout, scene, props)
 
@@ -460,8 +460,9 @@ class VIEW3D_PT_anime_autosway_visn(BekkanPanelBase, bpy.types.Panel):
         row.prop(props, "rename_group_name", text="")
         row.operator("autosway.rename_control_group", text="重命名", icon='SORTALPHA')
 
-        box.operator("autosway.keyframe_all_parameters", icon='KEYINGSET')
-        box.operator("autosway.remove_control_group", icon='TRASH')
+        row = box.row(align=True)
+        row.operator("autosway.keyframe_all_parameters", text="参数打键", icon='KEYINGSET')
+        row.operator("autosway.remove_control_group", text="移除控制组", icon='TRASH')
 
     def _draw_control_group_params(self, layout, scene, prop_group_name):
         box = layout.box()
@@ -541,12 +542,14 @@ class VIEW3D_PT_render_preset_visn(BekkanPanelBase, bpy.types.Panel):
         return module_enabled("show_render_preset")
 
     def draw(self, context):
-        layout = self.layout
-        layout.operator("render.create_presets", text="创建预设", icon='SETTINGS')
-        layout.operator("render.sync_from_scene",
-                        text="从其他 Scene 同步渲染设置", icon='FILE_REFRESH')
+        layout = self.layout.column(align=True)
+        row = layout.row(align=True)
+        row.operator("render.create_presets", icon='SETTINGS')
+        row.operator("render.sync_from_scene", text="同步场景设置", icon='FILE_REFRESH')
         props = context.scene.render_preset_settings
-        layout.prop(props, "use_absolute_path", text="使用绝对路径", toggle=True)
+        row = layout.row(align=True)
+        row.operator('render.locate_active_camera_visn', text='定位相机', icon='CAMERA_DATA')
+        row.prop(props, "use_absolute_path", text="使用绝对路径", toggle=True)
 
         box = layout.box()
         row = box.row(align=True)
@@ -557,10 +560,9 @@ class VIEW3D_PT_render_preset_visn(BekkanPanelBase, bpy.types.Panel):
         row.operator("render.apply_preset", text="demo").preset_type = 'demo'
 
         layout.separator()
-        layout.operator("wm.open_project_folder_visn",
-                        text="打开工程所在文件夹", icon='FILE_FOLDER')
-        layout.operator("render.open_output_folder",
-                        text="打开输出文件夹", icon='FILE_FOLDER')
+        row = layout.row(align=True)
+        row.operator("wm.open_project_folder_visn", text="工程文件夹", icon='FILE_FOLDER')
+        row.operator("render.open_output_folder", text="输出文件夹", icon='FILE_FOLDER')
 
 
 # 面板按注册顺序在侧边栏中排列
@@ -569,8 +571,9 @@ class BEKKAN_PT_plugin_debug(BekkanPanelBase, bpy.types.Panel):
     bl_label = '插件调试'
 
     def draw(self, context):
-        self.layout.operator('wm.reload_pond_bekkan_visn')
-        self.layout.operator('wm.pull_reload_pond_bekkan_visn')
+        row = self.layout.row(align=True)
+        row.operator('wm.reload_pond_bekkan_visn')
+        row.operator('wm.pull_reload_pond_bekkan_visn')
         if debug.update_status():
             self.layout.label(text=debug.update_status(), icon='TIME')
         self.layout.operator("render.open_addon_folder",

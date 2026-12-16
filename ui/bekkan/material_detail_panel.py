@@ -41,8 +41,9 @@ class BEKKAN_PT_material_detail(bpy.types.Panel):
         settings = material.material_detail_visn
         layout.prop(settings, 'channel')
         material_detail_gallery.draw(layout, context, material)
-        _operator(layout, '添加', material, 'ADD')
-        op = layout.operator('material.detail_sync_visn',text='从另外的材质同步细化层')
+        row = layout.row(align=True)
+        _operator(row, '添加', material, 'ADD')
+        op = row.operator('material.detail_sync_visn', text='同步细化层')
         op.material_uid,op.tree_uid = str(material.session_uid),str(material.node_tree.session_uid)
         op.mode = 'APPEND'
 

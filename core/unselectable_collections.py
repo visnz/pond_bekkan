@@ -81,10 +81,15 @@ class COLLECTION_OT_manage_unselectable_visn(bpy.types.Operator):
 
     @classmethod
     def description(cls,context,properties):
-        return {'EDIT':'解锁此集合并设为活跃集合；成员对象自身的禁选/显隐状态不变。隐藏或受限时只在大纲定位',
+        tip = {'EDIT':'解锁此集合并设为活跃集合；成员对象自身的禁选/显隐状态不变。隐藏或受限时只在大纲定位',
                 'LOCK':'重新禁止选择此集合，结束临时调整；不修改成员对象自身的开关',
                 'FORGET':'保持集合可选并移出调整列表，不删除集合或对象',
                 'LOCATE':'在大纲展开并突出此集合，保留集合及对象的显隐、禁选状态'}.get(properties.action,cls.bl_label)
+        if properties.action == 'EDIT' and context.scene:
+            members = [c for c in scene_collections(context.scene) if managed_collection(c)]
+            locked = sum(c.hide_select for c in members)
+            tip += f'\n集合列表 · 禁选 {locked} · 调整中 {len(members) - locked}'
+        return tip
 
     def execute(self,context):
         collection = next((c for c in scene_collections(context.scene) if str(c.session_uid)==self.target_uid),None)
