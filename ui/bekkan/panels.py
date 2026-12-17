@@ -8,6 +8,7 @@ from .prefs import module_enabled
 from ...core import breath
 from ...core import skirt_autosway
 from ...core import debug
+from ...core.camera_center_edit import camera_center_edit_enabled, end_camera_center_edits
 from . import playblast_panel
 from . import keyframe_audit_panel
 
@@ -239,17 +240,28 @@ class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
         row = col.row(align=True)
         row.operator("object.fast_camera_visn", text="C-P 机组", icon='CAMERA_DATA')
         row.operator("object.cspzt_camera_visn", text="C-SP-ZT 机组", icon='VIEW_CAMERA')
+        center_edit = camera_center_edit_enabled(context.scene)
+        row = col.row(align=True)
+        edit = row.row(align=True)
+        edit.alert = center_edit
+        edit.operator('view3d.toggle_camera_center_edit_visn',
+                      text='结束 C 点编辑' if center_edit else 'C 点编辑',
+                      icon='PIVOT_CURSOR', depress=center_edit)
+        camera = context.scene.camera
+        if camera is not None:
+            row.prop(camera.data.dof, 'use_dof', text='景深', toggle=True)
         from ...core.stage import camera_space_enabled
         camera_mode = camera_space_enabled(context.scene)
         row = col.row(align=True)
+        row.enabled = not center_edit
         row.alert = camera_mode
         row.operator('view3d.toggle_camera_space_visn',
                      text='● 视角空间编辑中 · 点击恢复' if camera_mode
                      else '开启摄像机视角空间编辑',
                      icon='VIEW_CAMERA', depress=camera_mode)
-        if camera_mode:
+        if camera_mode and not center_edit:
             col.label(text='当前：View 坐标系 / 3D Cursor 枢轴点', icon='INFO')
-        elif (context.scene.transform_orientation_slots[0].type == 'VIEW'
+        elif (not center_edit and context.scene.transform_orientation_slots[0].type == 'VIEW'
               and context.scene.tool_settings.transform_pivot_point == 'CURSOR'):
             col.label(text='当前是 View / 3D Cursor，但没有恢复记录', icon='ERROR')
         col.operator("camera.create_focus_object", icon='VIEW_CAMERA')
@@ -611,6 +623,7 @@ def register():
 
 
 def unregister():
+    end_camera_center_edits()
     bpy.types.OUTLINER_MT_collection.remove(_lookdev_collection_menu)
     keyframe_audit_panel.unregister()
     playblast_panel.unregister()
