@@ -16,10 +16,14 @@ sys.path.insert(0, str(ROOT.parent))
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
 ui = importlib.import_module(ROOT.name + '.ui')
 panels = importlib.import_module(ROOT.name + '.ui.bekkan.panels')
+analyzer_panel = importlib.import_module(ROOT.name + '.ui.bekkan.analyzer_panel')
 audit = importlib.import_module(ROOT.name + '.core.file_size_audit')
 ui.apply_mode('BEKKAN')
 panels.unregister()
-panels.VIEW3D_PT_stage_visn.bl_options = set()
+analyzer_panel.unregister()
+analyzer_panel.BEKKAN_PT_project_checks.bl_options = set()
+analyzer_panel.register()
+panels.BEKKAN_PT_file_size_audit.bl_options = set()
 state = {'step': 0, 'draws': {}, 'draw_error': None}
 original_draw = panels.BEKKAN_OT_file_size_report.draw
 
@@ -66,7 +70,7 @@ def advance():
                 region=next(r for r in area.regions if r.type == 'WINDOW')):
             step = state['step']
             if step == 0:
-                next(r for r in area.regions if r.type == 'UI').active_panel_category = '别馆'
+                next(r for r in area.regions if r.type == 'UI').active_panel_category = '别馆管理'
             elif step == 1:
                 bpy.ops.screen.screenshot(filepath=str(directory / 'sidebar.png'))
                 assert bpy.ops.wm.audit_file_size_visn() == {'FINISHED'}

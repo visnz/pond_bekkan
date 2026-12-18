@@ -16,6 +16,7 @@ RESULT.parent.mkdir(exist_ok=True)
 RESULT.write_text('{"ok":false,"status":"running"}', encoding='utf-8')
 # 测试实例默认展开搭建面板，以验证按钮绘制；不修改实际插件默认折叠行为。
 addon.ui.bekkan.panels.VIEW3D_PT_stage_visn.bl_options = set()
+addon.ui.bekkan.panels.BEKKAN_PT_stage_setup.bl_options = set()
 state = {'step': 0}
 report_class = addon.ui.bekkan.panels.BEKKAN_OT_workspace_setup_report
 original_invoke = report_class.invoke

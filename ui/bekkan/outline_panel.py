@@ -8,6 +8,7 @@ from .prefs import module_enabled
 class VIEW3D_PT_outline_visn(bpy.types.Panel):
     bl_idname = "VIEW3D_PT_outline_visn"
     bl_label = "🎨 三渲二"
+    bl_order = 40
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = '别馆'

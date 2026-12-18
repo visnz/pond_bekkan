@@ -9,6 +9,7 @@ from ...core import autoblend
 
 class BEKKAN_PT_light_compose(bpy.types.Panel):
     bl_label = "✨ 灯光合成"
+    bl_order = 30
     bl_idname = "BEKKAN_PT_light_compose"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"

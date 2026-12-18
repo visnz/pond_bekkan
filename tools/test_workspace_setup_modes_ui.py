@@ -16,6 +16,7 @@ OUT = ROOT / 'temp' / ('setup-modes-ui-' + str(bpy.app.version[1]))
 OUT.mkdir(parents=True, exist_ok=True)
 state = {'step': 0}
 addon.ui.bekkan.panels.VIEW3D_PT_stage_visn.bl_options = set()
+addon.ui.bekkan.panels.BEKKAN_PT_stage_setup.bl_options = set()
 report_class = addon.ui.bekkan.panels.BEKKAN_OT_workspace_setup_report
 original_invoke = report_class.invoke
 

@@ -66,8 +66,8 @@ def advance():
         with context(node_area):
             phase=state['phase']
             if phase==0:
-                for area in (node_area,view_area):
-                    next(r for r in area.regions if r.type=='UI').active_panel_category='别馆'
+                for area, category in ((node_area, '别馆'), (view_area, '别馆管理')):
+                    next(r for r in area.regions if r.type=='UI').active_panel_category=category
                 bpy.ops.ed.undo_push(message='Before basic normal')
                 assert bpy.ops.material.detail_visn(action='ADD')=={'FINISHED'}
                 bpy.ops.ed.undo_push(message='Basic height connected')

@@ -128,7 +128,7 @@ def advance():
                 state['mode_switch'] = True
                 bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'lookdev.blend'))
                 # 展开已有搭建面板，确保新增按钮经过真实 draw 路径。
-                assert 'CANCELLED' not in bpy.ops.wm.call_panel(name='VIEW3D_PT_stage_visn', keep_open=True)
+                assert 'CANCELLED' not in bpy.ops.wm.call_panel(name='BEKKAN_PT_stage_setup', keep_open=True)
             else:
                 bpy.ops.screen.screenshot(filepath=str(OUT / 'interface.png'))
                 finish(True)

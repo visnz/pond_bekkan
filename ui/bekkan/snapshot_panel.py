@@ -2,6 +2,7 @@
 # 布局与蛙灾面板统一：眼睛按钮+拍摄快照平铺一行。
 import bpy
 
+from ...core.addonmanager.common import PANEL_CATEGORY
 from ...core.snapshot import disp_snap, _aid
 from .prefs import module_enabled
 
@@ -15,7 +16,9 @@ class SnapPanel(bpy.types.Panel):
     bl_label = "📸 快照"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
-    bl_category = "别馆"
+    bl_category = PANEL_CATEGORY
+    bl_order = 40
+    bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
     def poll(cls, context):

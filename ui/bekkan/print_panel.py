@@ -5,14 +5,15 @@ import bpy
 
 class BEKKAN_PT_3d_print(bpy.types.Panel):
     bl_label = '3D 打印'
+    bl_order = 50
     bl_idname = 'BEKKAN_PT_3d_print'
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = '别馆'
+    bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, _context):
         self.layout.operator('export_mesh.material_stl_visn', icon='EXPORT')
-        self.layout.label(text='自动忽略未使用材质槽', icon='INFO')
 
 
 def register():

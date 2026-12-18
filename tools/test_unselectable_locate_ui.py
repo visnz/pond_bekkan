@@ -73,7 +73,7 @@ def advance():
         region = next(r for r in area.regions if r.type == 'WINDOW')
         with bpy.context.temp_override(window=window, area=area, region=region):
             if state['phase'] == 0:
-                next(r for r in area.regions if r.type == 'UI').active_panel_category = '别馆'
+                next(r for r in area.regions if r.type == 'UI').active_panel_category = '别馆管理'
                 assert bpy.ops.view3d.localview(frame_selected=False) == {'FINISHED'}
                 normal.hide_select = True
                 area.tag_redraw()

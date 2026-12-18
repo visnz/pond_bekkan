@@ -9,7 +9,7 @@ import bpy  # type: ignore
 import platform
 import subprocess
 from .empty_cleanup import mark_control_empty
-from .unselectable import locate_in_outliner
+from .unselectable import _has_collection_path, _has_selectable_collection_path, locate_in_outliner
 
 # 插件根目录（core/render_preset.py 上两级 = 包根）
 _ADDON_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -615,6 +615,24 @@ def update_current_settings_display(cam, scene, preset_name="HD"):
     current_obj.name = f"Current: {preset_name} [xy={render.resolution_x}x{render.resolution_y}@{render.resolution_percentage}%, sp={current_samples}, Rng={scene.frame_start}-{scene.frame_end}@{scene.frame_step}, {path_type}]"
 
 
+class RENDER_OT_open_properties_visn(Operator):
+    bl_idname = 'render.open_properties_visn'
+    bl_label = '打开渲染属性'
+    bl_description = '在当前工作区的属性编辑器中打开渲染页，查看动态模糊等渲染设置'
+
+    def execute(self, context):
+        areas = [area for area in context.screen.areas if area.type == 'PROPERTIES'] if context.screen else []
+        for area in areas:
+            space = area.spaces.active
+            if space.use_pin_id and space.pin_id != context.scene:
+                continue
+            space.context = 'RENDER'
+            area.tag_redraw()
+            return {'FINISHED'}
+        self.report({'WARNING'}, '请在当前工作区打开未锁定到其他数据的属性编辑器')
+        return {'CANCELLED'}
+
+
 class RENDER_OT_locate_active_camera_visn(Operator):
     bl_idname = 'render.locate_active_camera_visn'
     bl_label = '定位渲染相机'
@@ -634,11 +652,18 @@ class RENDER_OT_locate_active_camera_visn(Operator):
     def execute(self, context):
         camera = context.scene.camera
         layer = context.view_layer
-        if camera.name not in layer.objects or not camera.visible_get(view_layer=layer) or camera.hide_select:
-            self.report({'WARNING'}, '渲染相机当前隐藏、禁选或不在此视图层')
+        # 大纲定位取决于视图层，发起操作的 3D 视口可能处于局部视图。
+        if camera.name not in layer.objects:
+            self.report({'WARNING'}, '渲染相机所在集合已从当前视图层排除')
+            return {'CANCELLED'}
+        if camera.hide_viewport or camera.hide_get(view_layer=layer) or not _has_collection_path(camera, layer):
+            self.report({'WARNING'}, '渲染相机或其所在集合在当前视图层已隐藏')
+            return {'CANCELLED'}
+        if camera.hide_select or not _has_selectable_collection_path(camera, layer):
+            self.report({'WARNING'}, '渲染相机或其所在集合已禁选')
             return {'CANCELLED'}
 
-        selected = tuple(context.selected_objects)
+        selected = tuple(obj for obj in layer.objects if obj.select_get(view_layer=layer))
         active = layer.objects.active
         was_selected = camera.select_get(view_layer=layer)
         try:
@@ -668,6 +693,7 @@ _classes = (
     RENDER_OT_open_output_folder,
     RENDER_OT_open_addon_folder,
     RENDER_OT_sync_from_scene,
+    RENDER_OT_open_properties_visn,
     RENDER_OT_locate_active_camera_visn,
 )
 

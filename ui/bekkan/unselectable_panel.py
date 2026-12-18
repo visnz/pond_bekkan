@@ -1,6 +1,7 @@
 # 别馆 · 与灯光台同级的不可选对象列表。
 import bpy
 
+from ...core.addonmanager.common import PANEL_CATEGORY
 from ...core.unselectable import access_status, managed_object
 from ...core.unselectable_collections import collection_status, managed_collection, scene_collections
 
@@ -95,9 +96,9 @@ class BEKKAN_PT_unselectable(bpy.types.Panel):
     bl_idname = 'BEKKAN_PT_unselectable'
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = '别馆'
+    bl_category = PANEL_CATEGORY
+    bl_order = 30
     bl_parent_id = ''
-    bl_order = 0
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):

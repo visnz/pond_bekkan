@@ -8,6 +8,7 @@ from .prefs import module_enabled
 from ...core import breath
 from ...core import skirt_autosway
 from ...core import debug
+from ...core.addonmanager.common import PANEL_CATEGORY
 from ...core.camera_center_edit import camera_center_edit_enabled, end_camera_center_edits
 from . import playblast_panel
 from . import keyframe_audit_panel
@@ -200,30 +201,37 @@ class BekkanPanelBase:
     bl_options = {'DEFAULT_CLOSED'}
 
 
-class VIEW3D_PT_parents_visn(BekkanPanelBase, bpy.types.Panel):
-    bl_idname = "VIEW3D_PT_parents_visn"
-    bl_label = "👪 上下级"
+class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
+    bl_idname = "VIEW3D_PT_stage_visn"
+    bl_label = "搭建 & 层级"
+    bl_order = 10
 
     @classmethod
     def poll(cls, context):
-        return module_enabled("show_parents")
+        return module_enabled("show_parents") or module_enabled("show_stage")
 
     def draw(self, context):
         col = self.layout.column(align=True)
-        row = col.row(align=True)
-        row.operator("object.parent_to_empty_visn", text="所选打组", icon='EMPTY_AXIS')
-        row.operator("object.parent_to_empty_visn_individual", text="分别打组", icon='EMPTY_DATA')
-        col.operator("object.parent_to_empty_anim_visn", text="单体迁移动画 到上级", icon='EMPTY_AXIS')
-        col.operator("pond.select_parents", text="选择所有上级", icon='SELECT_SET')
-        col.operator("object.release_all_children_to_subparent_visn", icon='UNLINKED')
-        row = col.row(align=True)
-        row.operator("object.solo_pick_visn", icon='EXPORT')
-        row.operator("object.solo_pick_delete_visn", icon='TRASH')
+        if module_enabled("show_parents"):
+            row = col.row(align=True)
+            row.operator("object.parent_to_empty_visn", text="所选打组", icon='EMPTY_AXIS')
+            row.operator("object.parent_to_empty_visn_individual", text="分别打组", icon='EMPTY_DATA')
+            col.operator("object.parent_to_empty_anim_visn", text="动画迁移到上级", icon='EMPTY_AXIS')
+            row = col.row(align=True)
+            row.operator("pond.select_parents", text="选择上级", icon='SELECT_SET')
+            row.operator("object.release_all_children_to_subparent_visn", text="释放子级", icon='UNLINKED')
+            row = col.row(align=True)
+            row.operator("object.solo_pick_visn", icon='EXPORT')
+            row.operator("object.solo_pick_delete_visn", icon='TRASH')
+        if module_enabled("show_stage"):
+            row = col.row(align=True)
+            row.operator("object.anchor_to_top_visn", text="锚点到顶部", icon='ANCHOR_TOP')
+            row.operator("object.anchor_to_bottom_visn", text="锚点到底部", icon='ANCHOR_BOTTOM')
 
 
-class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
-    bl_idname = "VIEW3D_PT_stage_visn"
-    bl_label = "🏗 搭建类"
+class BEKKAN_PT_stage_setup(BekkanPanelBase, bpy.types.Panel):
+    bl_label = "场景设置与清理"
+    bl_parent_id = 'VIEW3D_PT_stage_visn'
 
     @classmethod
     def poll(cls, context):
@@ -236,51 +244,38 @@ class VIEW3D_PT_stage_visn(BekkanPanelBase, bpy.types.Panel):
                                text='一键 setup 工作区', icon='SETTINGS')
         row.operator('wm.workspace_setup_report_visn', text='', icon='INFO')
         col.operator('scene.collection_lookdev_visn', icon='SCENE_DATA')
-        col.separator()
         row = col.row(align=True)
-        row.operator("object.fast_camera_visn", text="C-P 机组", icon='CAMERA_DATA')
-        row.operator("object.cspzt_camera_visn", text="C-SP-ZT 机组", icon='VIEW_CAMERA')
-        center_edit = camera_center_edit_enabled(context.scene)
-        row = col.row(align=True)
-        edit = row.row(align=True)
-        edit.alert = center_edit
-        edit.operator('view3d.toggle_camera_center_edit_visn',
-                      text='结束 C 点编辑' if center_edit else 'C 点编辑',
-                      icon='PIVOT_CURSOR', depress=center_edit)
-        camera = context.scene.camera
-        if camera is not None:
-            row.prop(camera.data.dof, 'use_dof', text='景深', toggle=True)
-        from ...core.stage import camera_space_enabled
-        camera_mode = camera_space_enabled(context.scene)
-        row = col.row(align=True)
-        row.enabled = not center_edit
-        row.alert = camera_mode
-        row.operator('view3d.toggle_camera_space_visn',
-                     text='● 视角空间编辑中 · 点击恢复' if camera_mode
-                     else '开启摄像机视角空间编辑',
-                     icon='VIEW_CAMERA', depress=camera_mode)
-        if camera_mode and not center_edit:
-            col.label(text='当前：View 坐标系 / 3D Cursor 枢轴点', icon='INFO')
-        elif (not center_edit and context.scene.transform_orientation_slots[0].type == 'VIEW'
-              and context.scene.tool_settings.transform_pivot_point == 'CURSOR'):
-            col.label(text='当前是 View / 3D Cursor，但没有恢复记录', icon='ERROR')
-        col.operator("camera.create_focus_object", icon='VIEW_CAMERA')
-        col.operator("object.checkerboard_layout_visn", icon='MESH_GRID')
-        col.operator("object.legacy_fbx_import_visn", icon='IMPORT')
-        row = col.row(align=True)
-        row.operator("object.anchor_to_top_visn", text="锚点到顶部中心", icon='ANCHOR_TOP')
-        row.operator("object.anchor_to_bottom_visn", text="锚点到底部中心", icon='ANCHOR_BOTTOM')
+        row.operator("object.checkerboard_layout_visn", icon='MESH_GRID')
+        row.operator("object.legacy_fbx_import_visn", text="旧版 FBX", icon='IMPORT')
         row = col.row(align=True)
         row.operator("object.delete_empty_null_visn", text="清理空对象", icon='X')
         row.operator("object.clear_all_fake_users_visn", text="清除 Fake User", icon='X')
-        col.separator()
-        row = col.row(align=True)
+
+
+class BEKKAN_PT_file_size_audit(BekkanPanelBase, bpy.types.Panel):
+    bl_label = '文件体积'
+    bl_category = PANEL_CATEGORY
+    bl_parent_id = 'BEKKAN_PT_project_checks'
+    bl_order = 10
+
+    def draw(self, context):
+        row = self.layout.row(align=True)
         row.operator('wm.audit_file_size_visn', icon='FILE_BLEND')
         from ...core.file_size_audit import last_report
         report = last_report()
         info = row.row(align=True)
         info.enabled = report is not None and report['filepath'] == bpy.data.filepath
         info.operator('wm.file_size_report_visn', text='', icon='INFO')
+
+
+class BEKKAN_PT_visibility_audit(BekkanPanelBase, bpy.types.Panel):
+    bl_label = '视图 / 渲染可见性'
+    bl_category = PANEL_CATEGORY
+    bl_parent_id = 'BEKKAN_PT_project_checks'
+    bl_order = 30
+
+    def draw(self, context):
+        col = self.layout.column(align=True)
         props = context.scene.visibility_audit
         col.operator('view3d.check_visibility_visn', icon='VIEWZOOM')
         col.prop(props, 'exclusions', text='排除')
@@ -312,7 +307,10 @@ class BEKKAN_UL_visibility_audit(bpy.types.UIList):
 
 class VIEW3D_PT_texture_visn(BekkanPanelBase, bpy.types.Panel):
     bl_idname = "VIEW3D_PT_texture_visn"
-    bl_label = "🖼 贴图索引"
+    bl_label = "贴图索引"
+    bl_category = PANEL_CATEGORY
+    bl_parent_id = 'BEKKAN_PT_project_checks'
+    bl_order = 20
 
     @classmethod
     def poll(cls, context):
@@ -321,9 +319,9 @@ class VIEW3D_PT_texture_visn(BekkanPanelBase, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         props = context.scene.texture_search_props
-        layout.operator("index.build_texture_index", icon='FILE_REFRESH')
-        layout.label(text="选择要查找的贴图:")
-        layout.prop_search(props, "texture_search_image", bpy.data, "images", text="")
+        row = layout.row(align=True)
+        row.prop_search(props, "texture_search_image", bpy.data, "images", text="")
+        row.operator("index.build_texture_index", text="", icon='FILE_REFRESH')
         row = layout.row(align=True)
         row.operator("index.find_materials", text="查找材质", icon='VIEWZOOM')
         row.operator("index.select_objects_with_texture", text="选中对象", icon='OBJECT_DATA')
@@ -331,19 +329,27 @@ class VIEW3D_PT_texture_visn(BekkanPanelBase, bpy.types.Panel):
 
 class VIEW3D_PT_rig_animation_visn(BekkanPanelBase, bpy.types.Panel):
     bl_idname = 'VIEW3D_PT_rig_animation_visn'
-    bl_label = '🦴 绑定动画'
+    bl_label = '绑定 & 动画'
+    bl_order = 20
 
     @classmethod
     def poll(cls, context):
         return module_enabled('show_rig_animation')
 
     def draw(self, context):
+        pass
+
+
+class BEKKAN_PT_rig_pose(BekkanPanelBase, bpy.types.Panel):
+    bl_label = '姿态与绑定'
+    bl_parent_id = 'VIEW3D_PT_rig_animation_visn'
+
+    def draw(self, context):
         row = self.layout.row(align=True)
         row.enabled = context.mode == 'POSE' and context.active_object is not None and context.active_object.type == 'ARMATURE'
-        row.operator('pose.swap_limb_pose_visn', text='左右手姿态交换', icon='ARMATURE_DATA').part = 'ARMS'
-        row.operator('pose.swap_limb_pose_visn', text='左右腿姿态交换', icon='ARMATURE_DATA').part = 'LEGS'
-        if not row.enabled:
-            self.layout.label(text='请选中骨架并进入姿态模式', icon='INFO')
+        row.operator('pose.swap_limb_pose_visn', text='交换左右手', icon='ARMATURE_DATA').part = 'ARMS'
+        row.operator('pose.swap_limb_pose_visn', text='交换左右腿', icon='ARMATURE_DATA').part = 'LEGS'
+        self.layout.operator('object.sync_armature_psr_visn')
 
 
 class VIEW3D_PT_anime_visn(BekkanPanelBase, bpy.types.Panel):
@@ -351,6 +357,7 @@ class VIEW3D_PT_anime_visn(BekkanPanelBase, bpy.types.Panel):
     bl_label = "动画工具"
     bl_parent_id = "VIEW3D_PT_rig_animation_visn"
     bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 10
 
     @classmethod
     def poll(cls, context):
@@ -358,15 +365,15 @@ class VIEW3D_PT_anime_visn(BekkanPanelBase, bpy.types.Panel):
 
     def draw(self, context):
         col = self.layout.column(align=True)
-        col.operator("object.add_noise_anim", text="Wiggle（添加/更新Noise）", icon='MOD_NOISE')
-        col.operator("object.remove_all_animations_visn", icon='CANCEL')
-        col.operator('object.sync_armature_psr_visn')
+        row = col.row(align=True)
+        row.operator("object.add_noise_anim", text="Wiggle", icon='MOD_NOISE')
+        row.operator("object.remove_all_animations_visn", text="清除动画", icon='CANCEL')
 
 
 class VIEW3D_PT_breath_visn(BekkanPanelBase, bpy.types.Panel):
     bl_idname = "VIEW3D_PT_breath_visn"
-    bl_label = "呼吸 · 体态与NLA层"
-    bl_parent_id = "VIEW3D_PT_rig_animation_visn"
+    bl_label = "呼吸"
+    bl_parent_id = "VIEW3D_PT_anime_visn"
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
@@ -547,7 +554,8 @@ class VIEW3D_PT_skirt_autosway_visn(BekkanPanelBase, bpy.types.Panel):
 
 class VIEW3D_PT_render_preset_visn(BekkanPanelBase, bpy.types.Panel):
     bl_idname = "VIEW3D_PT_render_preset_visn"
-    bl_label = "🎬 渲染预设"
+    bl_label = "渲染 & 摄像机"
+    bl_order = 0
 
     @classmethod
     def poll(cls, context):
@@ -556,12 +564,48 @@ class VIEW3D_PT_render_preset_visn(BekkanPanelBase, bpy.types.Panel):
     def draw(self, context):
         layout = self.layout.column(align=True)
         row = layout.row(align=True)
+        row.operator("object.fast_camera_visn", text="C-P 机组", icon='CAMERA_DATA')
+        row.operator("object.cspzt_camera_visn", text="C-SP-ZT 机组", icon='VIEW_CAMERA')
+        center_edit = camera_center_edit_enabled(context.scene)
+        row = layout.row(align=True)
+        edit = row.row(align=True)
+        edit.alert = center_edit
+        edit.operator('view3d.toggle_camera_center_edit_visn',
+                      text='结束 C 点编辑' if center_edit else 'C 点编辑',
+                      icon='PIVOT_CURSOR', depress=center_edit)
+        from ...core.stage import camera_space_enabled
+        camera_mode = camera_space_enabled(context.scene)
+        space_edit = row.row(align=True)
+        space_edit.enabled = not center_edit
+        space_edit.alert = camera_mode
+        space_edit.operator('view3d.toggle_camera_space_visn',
+                            text='结束相机空间' if camera_mode else '相机空间编辑',
+                            icon='VIEW_CAMERA', depress=camera_mode)
+        row = layout.row(align=True)
+        camera = context.scene.camera
+        if camera is not None:
+            row.prop(camera.data.dof, 'use_dof', text='景深', toggle=True)
+        else:
+            disabled = row.row(align=True)
+            disabled.enabled = False
+            disabled.label(text='景深')
+        render = context.scene.render
+        if render.engine in {'BLENDER_EEVEE', 'CYCLES'}:
+            row.prop(render, 'use_motion_blur', text='动态模糊', toggle=True)
+        row.operator('render.open_properties_visn', text='', icon='PROPERTIES')
+        if (not (center_edit or camera_mode)
+                and context.scene.transform_orientation_slots[0].type == 'VIEW'
+                and context.scene.tool_settings.transform_pivot_point == 'CURSOR'):
+            layout.label(text='当前是 View / 3D Cursor，但没有恢复记录', icon='ERROR')
+        row = layout.row(align=True)
+        row.operator("camera.create_focus_object", text='创建对焦对象', icon='VIEW_CAMERA')
+        row.operator('render.locate_active_camera_visn', text='定位相机', icon='CAMERA_DATA')
+        layout.separator()
+        row = layout.row(align=True)
         row.operator("render.create_presets", icon='SETTINGS')
         row.operator("render.sync_from_scene", text="同步场景设置", icon='FILE_REFRESH')
         props = context.scene.render_preset_settings
-        row = layout.row(align=True)
-        row.operator('render.locate_active_camera_visn', text='定位相机', icon='CAMERA_DATA')
-        row.prop(props, "use_absolute_path", text="使用绝对路径", toggle=True)
+        layout.prop(props, "use_absolute_path", text="使用绝对路径", toggle=True)
 
         box = layout.box()
         row = box.row(align=True)
@@ -581,6 +625,8 @@ class VIEW3D_PT_render_preset_visn(BekkanPanelBase, bpy.types.Panel):
 class BEKKAN_PT_plugin_debug(BekkanPanelBase, bpy.types.Panel):
     bl_idname = 'BEKKAN_PT_plugin_debug'
     bl_label = '插件调试'
+    bl_category = PANEL_CATEGORY
+    bl_order = 60
 
     def draw(self, context):
         row = self.layout.row(align=True)
@@ -596,15 +642,18 @@ _classes = (
     BEKKAN_OT_file_size_report,
     BEKKAN_OT_workspace_setup_report,
     BEKKAN_UL_visibility_audit,
-    VIEW3D_PT_parents_visn,
-    VIEW3D_PT_stage_visn,
-    VIEW3D_PT_rig_animation_visn,
+    BEKKAN_PT_file_size_audit,
     VIEW3D_PT_texture_visn,
+    BEKKAN_PT_visibility_audit,
+    VIEW3D_PT_render_preset_visn,
+    VIEW3D_PT_stage_visn,
+    BEKKAN_PT_stage_setup,
+    VIEW3D_PT_rig_animation_visn,
+    BEKKAN_PT_rig_pose,
     VIEW3D_PT_anime_visn,
+    VIEW3D_PT_breath_visn,
     VIEW3D_PT_anime_autosway_visn,
     VIEW3D_PT_skirt_autosway_visn,
-    VIEW3D_PT_breath_visn,
-    VIEW3D_PT_render_preset_visn,
     BEKKAN_PT_plugin_debug,
 )
 

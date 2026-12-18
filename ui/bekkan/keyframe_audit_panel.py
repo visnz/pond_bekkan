@@ -82,13 +82,14 @@ class WM_OT_keyframe_audit_report_visn(bpy.types.Operator):
 
 
 class BEKKAN_PT_keyframe_audit_rig(bpy.types.Panel):
-    bl_label='动作连续性检查'
+    bl_label='动作连续性'
     bl_idname='BEKKAN_PT_keyframe_audit_rig'
     bl_space_type='VIEW_3D'
     bl_region_type='UI'
     bl_category='别馆'
     bl_parent_id='VIEW3D_PT_rig_animation_visn'
     bl_options={'DEFAULT_CLOSED'}
+    bl_order=20
 
     @classmethod
     def poll(cls,context):return module_enabled('show_rig_animation')

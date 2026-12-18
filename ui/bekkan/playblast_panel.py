@@ -87,6 +87,11 @@ class BEKKAN_PT_playblast(_PlayblastUI, bpy.types.Panel):
     bl_region_type = 'UI'
     bl_category = '别馆'
     bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 60
+
+    @classmethod
+    def poll(cls, context):
+        return not get_settings(context).pb_enable_3dview_menu
 
 
 class BEKKAN_PT_playblast_popover(_PlayblastUI, bpy.types.Panel):

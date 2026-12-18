@@ -5,7 +5,9 @@ import bpy
 
 # 共享常量
 ADDON_NAME = "颈椎拯救者"
-PANEL_CATEGORY = "别馆"
+TOOLS_CATEGORY = "别馆"
+PANEL_CATEGORY = "别馆管理"
+BEKKAN_CATEGORIES = {TOOLS_CATEGORY, PANEL_CATEGORY}
 
 # 存储原始类别和当前管理的面板
 original_categories = {}
@@ -84,16 +86,13 @@ def get_excluded_categories():
             categories = [cat.strip() for cat in prefs.excluded_categories.split(',') if cat.strip()]
             # 添加额外排除的类别
             categories.extend([cat for cat in get_additional_excluded_categories() if cat not in categories])
-            # 确保管理器自身的类别也被排除
-            if PANEL_CATEGORY not in categories:
-                categories.append(PANEL_CATEGORY)
-            return set(categories)
+            return set(categories) | BEKKAN_CATEGORIES
     except Exception as e:
         print(f"Error getting excluded categories: {e}")
 
     # 默认排除类别
     return {"Item", "Tool", "View", "Create", "Relations", "Edit",
-            "Physics", "Grease Pencil", PANEL_CATEGORY, "Unknown"}
+            "Physics", "Grease Pencil", "Unknown"} | BEKKAN_CATEGORIES
 
 
 def should_auto_restore(restore_type='exit'):

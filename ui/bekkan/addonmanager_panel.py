@@ -73,6 +73,7 @@ class ADDONMANAGER_PT_main(Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
     bl_category = common.PANEL_CATEGORY
+    bl_order = 50
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
