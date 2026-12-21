@@ -5,6 +5,9 @@ import bpy
 from . import image_downscale, texture_resolution
 
 
+_LAYOUT_OUTPUT_TYPES = {'OUTPUT_MATERIAL', 'GROUP_OUTPUT', 'COMPOSITE'}
+
+
 def current_material_tree(context):
     space = context.space_data
     if (not space or space.type != 'NODE_EDITOR'
@@ -14,6 +17,14 @@ def current_material_tree(context):
         return None
     tree = getattr(space, 'edit_tree', None)
     return tree if tree and tree.bl_idname == 'ShaderNodeTree' else None
+
+
+def current_compositor_tree(context):
+    space = context.space_data
+    if not space or space.type != 'NODE_EDITOR' or space.tree_type != 'CompositorNodeTree':
+        return None
+    tree = space.edit_tree
+    return tree if tree and tree.bl_idname == 'CompositorNodeTree' else None
 
 
 def _node_size(node, ui_scale):
@@ -87,7 +98,7 @@ def _layout_level(nodes, sizes, links, horizontal_gap, vertical_gap, *, frame_la
         remaining.difference_update(connected)
         components.append(connected)
     components.sort(key=lambda group: (
-        not any(n.type in {'OUTPUT_MATERIAL', 'GROUP_OUTPUT'} for n in group),
+        not any(n.type in _LAYOUT_OUTPUT_TYPES for n in group),
         -len(group), min(n.name for n in group),
     ))
 
@@ -166,7 +177,7 @@ def _layout_frame_blocks(nodes, sizes, links, outgoing, incoming, horizontal_gap
                 if source not in owners:
                     owners[source] = node
                     pending.append(source)
-        members.sort(key=lambda member: (member.type not in {'OUTPUT_MATERIAL', 'GROUP_OUTPUT'},
+        members.sort(key=lambda member: (member.type not in _LAYOUT_OUTPUT_TYPES,
                                          member.name))
         # 沿用真实节点作为计算代表，以保留外围算法的输出优先级。
         representative = members[0]
@@ -248,7 +259,7 @@ def arrange_shader_tree(tree, horizontal_gap=110.0, vertical_gap=65.0, ui_scale=
         return size
 
     plan(None)
-    anchor = next((n for n in nodes if n.type in {'OUTPUT_MATERIAL', 'GROUP_OUTPUT'}
+    anchor = next((n for n in nodes if n.type in _LAYOUT_OUTPUT_TYPES
                    and getattr(n, 'is_active_output', False)), nodes[0])
     old_anchor = anchor.location_absolute.copy()
     new_anchor = [0.0, 0.0]
@@ -371,17 +382,28 @@ class _MaterialShaderOperator:
         return True
 
 
-class NODE_OT_arrange_material_visn(_MaterialShaderOperator, bpy.types.Operator):
+class NODE_OT_arrange_material_visn(bpy.types.Operator):
     bl_idname = 'node.arrange_material_visn'
-    bl_label = '整理当前材质节点'
+    bl_label = '整理当前节点'
     bl_description = '按连线从左到右分列并错开分支，整理当前编辑层的全部节点；保留连线和参数，支持撤销'
     bl_options = {'REGISTER', 'UNDO'}
 
     horizontal_gap: bpy.props.FloatProperty(name='水平间距', default=110, min=30, max=1000)
     vertical_gap: bpy.props.FloatProperty(name='垂直间距', default=65, min=30, max=1000)
 
+    @classmethod
+    def poll(cls, context):
+        tree = current_material_tree(context) or current_compositor_tree(context)
+        if tree is None:
+            cls.poll_message_set('请打开材质或合成节点树')
+            return False
+        if not tree.is_editable:
+            cls.poll_message_set('当前节点树为不可编辑的链接数据')
+            return False
+        return True
+
     def execute(self, context):
-        tree = current_material_tree(context)
+        tree = current_material_tree(context) or current_compositor_tree(context)
         try:
             count = arrange_shader_tree(tree, self.horizontal_gap, self.vertical_gap,
                                         max(context.preferences.system.ui_scale, 1.0))

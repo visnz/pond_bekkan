@@ -3,6 +3,7 @@
 import bpy
 
 from ...core.analyzer import model, state
+from ...core.addonmanager.common import PANEL_CATEGORY
 from .prefs import module_enabled
 
 # 影响程度 → 排序基准（严重在前）
@@ -125,12 +126,25 @@ class ANALYZER_UL_finding(bpy.types.UIList):
             row.label(text=f"×{item.count}")
 
 
+class BEKKAN_PT_project_checks(bpy.types.Panel):
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = PANEL_CATEGORY
+    bl_label = '工程检查'
+    bl_options = {'DEFAULT_CLOSED'}
+    bl_order = 0
+
+    def draw(self, context):
+        pass
+
+
 class VIEW3D_PT_analyze_visn(bpy.types.Panel):
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = '别馆'
+    bl_category = PANEL_CATEGORY
     bl_idname = "VIEW3D_PT_analyze_visn"
-    bl_label = "📋 工程分析"
+    bl_label = "工程分析"
+    bl_parent_id = 'BEKKAN_PT_project_checks'
     bl_options = {'DEFAULT_CLOSED'}
 
     @classmethod
@@ -150,9 +164,6 @@ class VIEW3D_PT_analyze_visn(bpy.types.Panel):
                          emboss=False)
 
         if not props.has_run:
-            box = layout.box()
-            box.label(text="尚未运行分析", icon='INFO')
-            box.label(text="点击上方「运行分析」扫描当前工程", icon='TRIA_RIGHT')
             return
 
         findings = props.findings
@@ -378,6 +389,7 @@ class VIEW3D_PT_analyze_visn(bpy.types.Panel):
 
 _classes = (
     ANALYZER_UL_finding,    # 先于面板（template_list 按类名查找）
+    BEKKAN_PT_project_checks,
     VIEW3D_PT_analyze_visn,
 )
 

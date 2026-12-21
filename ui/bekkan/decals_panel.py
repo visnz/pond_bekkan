@@ -1,5 +1,7 @@
 """别馆 · 贴花投射盒及投影材质。"""
 import bpy
+
+from ...core.addonmanager.common import PANEL_CATEGORY
 from ...core.decals import SNAP_STATE, end_edit, focus_decal_material, is_box, material_catalog
 from ...core.decal_folders import folders, restore_solos, visibility_hidden
 
@@ -191,7 +193,8 @@ class BEKKAN_PT_decals(bpy.types.Panel):
     bl_idname = 'BEKKAN_PT_decals'
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = '别馆'
+    bl_category = PANEL_CATEGORY
+    bl_order = 20
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):

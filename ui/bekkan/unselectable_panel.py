@@ -1,6 +1,7 @@
 # 别馆 · 与灯光台同级的不可选对象列表。
 import bpy
 
+from ...core.addonmanager.common import PANEL_CATEGORY
 from ...core.unselectable import access_status, managed_object
 from ...core.unselectable_collections import collection_status, managed_collection, scene_collections
 
@@ -41,14 +42,9 @@ class BEKKAN_UL_unselectable_collections(bpy.types.UIList):
 
 
 def draw_collections(layout,context):
-    members = [c for c in scene_collections(context.scene) if managed_collection(c)]
-    layout.separator()
-    layout.label(text=f'不可选集合 {sum(c.hide_select for c in members)} · 调整中 {sum(not c.hide_select for c in members)}')
-    if members:
-        layout.template_list('BEKKAN_UL_unselectable_collections','',bpy.data,'collections',
-            context.scene,'bekkan_unselectable_collection_index',rows=4,maxrows=8)
-    else:
-        layout.label(text='关闭集合可选择性后会自动显示',icon='INFO')
+    layout.label(text='不可选集合')
+    layout.template_list('BEKKAN_UL_unselectable_collections','',bpy.data,'collections',
+        context.scene,'bekkan_unselectable_collection_index',rows=4,maxrows=8)
 
 
 class BEKKAN_UL_unselectable(bpy.types.UIList):
@@ -100,39 +96,25 @@ class BEKKAN_PT_unselectable(bpy.types.Panel):
     bl_idname = 'BEKKAN_PT_unselectable'
     bl_space_type = 'VIEW_3D'
     bl_region_type = 'UI'
-    bl_category = '别馆'
+    bl_category = PANEL_CATEGORY
+    bl_order = 30
     bl_parent_id = ''
-    bl_order = 0
     bl_options = {'DEFAULT_CLOSED'}
 
     def draw(self, context):
         scene = context.scene
         layout = self.layout
-        locked = adjusting = unavailable = 0
-        for obj in scene.objects:
-            if not managed_object(obj):
-                continue
-            if obj.hide_select:
-                locked += 1
-            elif managed_object(obj):
-                adjusting += 1
-            if access_status(context, obj)[0]:
-                unavailable += 1
-        layout.label(text=f'禁选 {locked} · 调整中 {adjusting}' +
-                     (f' · 待定位 {unavailable}' if unavailable else ''))
-        if not locked and not adjusting:
-            layout.label(text='关闭对象可选择性后会自动显示', icon='INFO')
-            draw_collections(layout,context)
-            return
-        layout.template_list(
-            'BEKKAN_UL_unselectable', '', scene, 'objects',
-            scene, 'bekkan_unselectable_index', rows=6, maxrows=10,
-        )
-        layout.label(text='点对象解锁并激活，调整后点右侧锁回')
-        if unavailable:
-            layout.label(text='隐藏或受限对象：点击在大纲定位', icon='VIEWZOOM')
-        layout.label(text='禁选：Bounds · 激活：Textured')
-        draw_collections(layout,context)
+        has_objects = any(managed_object(obj) for obj in scene.objects)
+        has_collections = any(managed_collection(c) for c in scene_collections(scene))
+        if has_objects:
+            layout.template_list(
+                'BEKKAN_UL_unselectable', '', scene, 'objects',
+                scene, 'bekkan_unselectable_index', rows=6, maxrows=10,
+            )
+        if has_collections:
+            draw_collections(layout, context)
+        if not has_objects and not has_collections:
+            layout.label(text='暂无不可选对象或集合')
 
 
 _classes = (BEKKAN_UL_unselectable, BEKKAN_UL_unselectable_collections, BEKKAN_PT_unselectable)

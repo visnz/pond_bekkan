@@ -11,8 +11,9 @@ from .prefs import module_enabled
 
 def draw_controls(layout,context):
     box=layout.column(align=True)
-    box.operator('anim.keyframe_audit_visn',text='检查Graph选中关键帧').scope='SELECTED'
-    box.operator('anim.keyframe_audit_visn',text='扫描全文件Action').scope='FILE'
+    row = box.row(align=True)
+    row.operator('anim.keyframe_audit_visn', text='检查所选关键帧').scope='SELECTED'
+    row.operator('anim.keyframe_audit_visn', text='扫描全文件 Action').scope='FILE'
     if audit.last_report():
         box.operator('wm.keyframe_audit_report_visn',text='查看候选报告',icon='VIEWZOOM')
     else:
@@ -81,13 +82,14 @@ class WM_OT_keyframe_audit_report_visn(bpy.types.Operator):
 
 
 class BEKKAN_PT_keyframe_audit_rig(bpy.types.Panel):
-    bl_label='动作连续性检查'
+    bl_label='动作连续性'
     bl_idname='BEKKAN_PT_keyframe_audit_rig'
     bl_space_type='VIEW_3D'
     bl_region_type='UI'
     bl_category='别馆'
     bl_parent_id='VIEW3D_PT_rig_animation_visn'
     bl_options={'DEFAULT_CLOSED'}
+    bl_order=20
 
     @classmethod
     def poll(cls,context):return module_enabled('show_rig_animation')

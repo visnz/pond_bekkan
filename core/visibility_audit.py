@@ -9,6 +9,32 @@ from bpy.props import BoolProperty, CollectionProperty, IntProperty, PointerProp
 from .light_probe import _absorbers
 
 
+def _has_render_geometry(obj):
+    """去掉辅助线和骨架，同时保留会生成几何或影响照明的对象。"""
+    if obj.type in {'SURFACE', 'FONT', 'META', 'CURVES', 'VOLUME', 'POINTCLOUD', 'GREASEPENCIL', 'LIGHT'}:
+        return True
+    if obj.type not in {'MESH', 'CURVE'}:
+        return False
+    # 关闭视口的对象也可能经修改器在渲染中生成面、实例或体积。
+    generators = {'NODES', 'SCREW', 'SKIN', 'REMESH', 'SOLIDIFY', 'PARTICLE_SYSTEM'}
+    if any(mod.type in generators and (mod.show_viewport or mod.show_render)
+           and (mod.type != 'NODES' or mod.node_group is not None) for mod in obj.modifiers):
+        return True
+    if obj.type == 'MESH':
+        return bool(obj.data.polygons)
+    # 传统曲线的挤出、倒角、闭合填充等原生设置可直接转换为面。
+    curve = obj.data
+    if (not curve.bevel_depth and not curve.extrude
+            and not (curve.bevel_mode == 'OBJECT' and curve.bevel_object)
+            and (curve.dimensions != '2D' or curve.fill_mode == 'NONE')):
+        return False
+    mesh = obj.to_mesh()
+    try:
+        return mesh is not None and bool(mesh.polygons)
+    finally:
+        obj.to_mesh_clear()
+
+
 def exclusion_keywords(text):
     return tuple(dict.fromkeys(part.strip().casefold() for part in re.split(r'[,，]', text)
                                if part.strip()))
@@ -46,7 +72,7 @@ def collect_mismatches(scene, view_layer, exclusions=''):
     results = []
     counts = {'checked': 0, 'absorbers': 0, 'keywords': 0}
     for obj in sorted(scene.objects, key=lambda o: o.name.casefold()):
-        if obj.type == 'EMPTY':
+        if not _has_render_geometry(obj):
             continue
         if obj in absorbers:
             counts['absorbers'] += 1
@@ -107,7 +133,17 @@ class VisibilityAuditProperties(bpy.types.PropertyGroup):
 class VIEW3D_OT_check_visibility_visn(bpy.types.Operator):
     bl_idname = 'view3d.check_visibility_visn'
     bl_label = '检查视图 / 渲染可见性'
-    bl_description = '手动检查当前视图层的对象、集合继承及临时隐藏状态，排除空对象、吸光体和指定名称'
+    bl_description = ('检查可渲染几何、体积和灯光的视图/渲染开关与集合继承。'
+                      '跳过骨架、相机、无面的线条、空对象、吸光体和指定名称')
+
+    @classmethod
+    def description(cls, context, properties):
+        tip = cls.bl_description + '。调整可见性后请再次检查。'
+        props = getattr(context.scene, 'visibility_audit', None)
+        if props is not None and props.has_scan:
+            tip += (f'\n上次检查视图层 · {props.scanned_layer}'
+                    f'\n已排除 · 吸光体 {props.ignored_absorbers} / 关键词 {props.ignored_keywords}')
+        return tip
 
     @classmethod
     def poll(cls, context):
@@ -152,7 +188,11 @@ class VIEW3D_OT_activate_visibility_result_visn(bpy.types.Operator):
         props = context.scene.visibility_audit
         result = next((item for item in props.results if item.object
                        and item.object.name == properties.object_name), None)
-        return (result.reason + '。点击定位对象，方便调整。') if result else cls.bl_description
+        if result is None:
+            return cls.bl_description
+        return (f'{result.reason}。点击定位对象。'
+                f'\n检查时 · 视图{"可见" if result.viewport_visible else "隐藏"}'
+                f' / 渲染{"可见" if result.render_visible else "隐藏"}')
 
     def execute(self, context):
         obj = context.view_layer.objects.get(self.object_name)

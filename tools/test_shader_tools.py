@@ -220,6 +220,43 @@ try:
         raise AssertionError('循环图应给出可理解的取消结果')
     assert before == canvas(cycle)
 
+    # 合成编辑器沿用整理按钮，同时可在进入合成组后只整理当前编辑层。
+    comp = bpy.data.node_groups.new('Arrange compositor', 'CompositorNodeTree')
+    bpy.context.scene.compositing_node_group = comp
+    inner = bpy.data.node_groups.new('Arrange compositor group', 'CompositorNodeTree')
+    for current in (comp, inner):
+        current.interface.new_socket(name='Image', in_out='OUTPUT', socket_type='NodeSocketColor')
+    instance = comp.nodes.new('CompositorNodeGroup')
+    instance.node_tree = inner
+    outer_output = comp.nodes.new('NodeGroupOutput')
+    comp.links.new(instance.outputs[0], outer_output.inputs[0])
+    frame = inner.nodes.new('NodeFrame')
+    a, b, c = [inner.nodes.new('CompositorNodeBlur') for _ in range(3)]
+    a.parent = c.parent = frame
+    inner_output = inner.nodes.new('NodeGroupOutput')
+    for source, target in ((a, b), (b, c), (c, inner_output)):
+        inner.links.new(source.outputs['Image'], target.inputs['Image'])
+    comp_topology, inner_topology = topology(comp), topology(inner)
+    area = next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D')
+    area.type = 'NODE_EDITOR'
+    area.ui_type = 'CompositorNodeTree'
+    region = next(r for r in area.regions if r.type == 'WINDOW')
+    with bpy.context.temp_override(area=area, region=region):
+        editor = area.spaces.active
+        editor.path.start(comp)
+        assert tools.current_compositor_tree(bpy.context) == comp
+        assert bpy.ops.node.arrange_material_visn() == {'FINISHED'}
+        check_layout(comp)
+        outer_canvas, old_inner = canvas(comp), canvas(inner)
+        editor.path.append(inner, node=instance)
+        assert tools.current_compositor_tree(bpy.context) == inner
+        assert bpy.ops.node.arrange_material_visn() == {'FINISHED'}
+        check_layout(inner, left_to_right=False)
+        assert canvas(inner) != old_inner and a.parent == c.parent == frame and b.parent is None
+        assert canvas(comp) == outer_canvas
+        assert topology(comp) == comp_topology and topology(inner) == inner_topology
+    area.type = 'VIEW_3D'
+
     icons = bpy.types.UILayout.bl_rna.functions['operator'].parameters['icon'].enum_items
     assert 'NODETREE' in icons and 'IMAGE_DATA' in icons
     for mode in ('BEKKAN', 'POND', 'BEKKAN'):

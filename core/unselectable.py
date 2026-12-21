@@ -235,16 +235,24 @@ class OBJECT_OT_manage_unselectable_visn(bpy.types.Operator):
 
     @classmethod
     def description(cls, context, properties):
-        obj = next((o for o in context.scene.objects if str(o.session_uid) == properties.target_uid), None)
+        objects = context.scene.objects if context.scene else ()
+        obj = next((o for o in objects if str(o.session_uid) == properties.target_uid), None)
         status = access_status(context, obj) if obj else ('', '')
         if properties.action == 'LOCATE' or (properties.action == 'EDIT' and status[0]):
-            return ((obj.name + '：' if obj else '') + (status[1] + '。' if status[1] else '')
-                    + '在大纲视图中定位此对象，保留显隐、集合排除和禁选状态')
-        return {
-            'EDIT': '切回 Textured，解锁、选中并设为当前活跃对象，保留在列表中以便重新锁定',
-            'LOCK': '重新禁止选择此对象并显示为 Bounds，结束临时调整',
-            'FORGET': '保持对象可选，并将它从调整列表中移除；不会删除物体',
-        }.get(properties.action, '管理不可选对象')
+            tip = ((obj.name + '：' if obj else '') + (status[1] + '。' if status[1] else '')
+                   + '在大纲视图中定位此对象，保留显隐、集合排除和禁选状态')
+        else:
+            tip = {
+                'EDIT': '切回 Textured，解锁并激活此对象。调整后点击右侧按钮锁回',
+                'LOCK': '重新禁止选择此对象并显示为 Bounds，结束临时调整',
+                'FORGET': '保持对象可选，并将它从调整列表中移除；不会删除物体',
+            }.get(properties.action, '管理不可选对象')
+        if properties.action == 'EDIT':
+            members = [o for o in objects if managed_object(o)]
+            locked = sum(o.hide_select for o in members)
+            unavailable = sum(bool(access_status(context, o)[0]) for o in members)
+            tip += f'\n对象列表 · 禁选 {locked} · 调整中 {len(members) - locked} · 待定位 {unavailable}'
+        return tip
 
     @classmethod
     def poll(cls, context):
