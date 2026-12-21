@@ -26,6 +26,7 @@ class BEKKAN_PT_light_compose(bpy.types.Panel):
         col.operator('object.bake_ev_absorbers_visn', icon='LIGHTPROBE_VOLUME')
         col.operator('object.create_gradient_empty_visn', icon='EMPTY_SINGLE_ARROW')
         col.operator('material.base_color_direct_visn', icon='NODE_MATERIAL')
+        col.operator('render.create_alpha_mask_groups_visn', icon='NODETREE')
 
 
 class BEKKAN_PT_autoblend(bpy.types.Panel):

@@ -35,6 +35,7 @@ class BEKKAN_PT_compositor_scripts(bpy.types.Panel):
 
     def draw(self, context):
         self.layout.operator('node.labels_to_names_visn')
+        self.layout.operator('node.add_alpha_mask_visn', text='Alpha Mask · 按 ID 提取', icon='NODETREE')
 
 
 def register():

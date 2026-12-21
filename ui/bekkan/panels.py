@@ -327,12 +327,15 @@ class VIEW3D_PT_rig_animation_visn(BekkanPanelBase, bpy.types.Panel):
         return module_enabled('show_rig_animation')
 
     def draw(self, context):
-        col = self.layout.column(align=True)
+        layout = self.layout
+        layout.operator('mesh.hair_flow_weight_visn', text='头发飘动权重组', icon='GROUP_VERTEX')
+
+        col = layout.column(align=True)
         col.enabled = context.mode == 'POSE' and context.active_object is not None and context.active_object.type == 'ARMATURE'
         col.operator('pose.swap_limb_pose_visn', text='左右手姿态交换', icon='ARMATURE_DATA').part = 'ARMS'
         col.operator('pose.swap_limb_pose_visn', text='左右腿姿态交换', icon='ARMATURE_DATA').part = 'LEGS'
         if not col.enabled:
-            self.layout.label(text='请选中骨架并进入姿态模式', icon='INFO')
+            layout.label(text='请选中骨架并进入姿态模式', icon='INFO')
 
 
 class VIEW3D_PT_anime_visn(BekkanPanelBase, bpy.types.Panel):

@@ -12,6 +12,7 @@ class BEKKAN_PT_3d_print(bpy.types.Panel):
 
     def draw(self, _context):
         self.layout.operator('export_mesh.material_stl_visn', icon='EXPORT')
+        self.layout.operator('mesh.select_signed_ridge_chain_visn', icon='EDGESEL')
         self.layout.label(text='自动忽略未使用材质槽', icon='INFO')
 
 
