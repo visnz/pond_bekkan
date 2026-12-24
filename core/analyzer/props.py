@@ -24,8 +24,8 @@ class AnalyzerProps(bpy.types.PropertyGroup):
     mode: EnumProperty(
         name="检查模式",
         items=[
-            ('QUICK', "简单检查", "快速扫描常用项（推荐先用这个）"),
-            ('DEEP', "深度检查", "含几何 / 合并 / 缩放统计等重计算（较慢）"),
+            ('QUICK', "简单检查（几秒）", "快速扫描常用项（推荐先用这个）"),
+            ('DEEP', "深度检查（几分钟）", "含几何 / 合并 / 缩放统计等重计算（较慢）"),
         ],
         default='QUICK',
     )  # type: ignore
@@ -42,3 +42,9 @@ class AnalyzerProps(bpy.types.PropertyGroup):
         default='IMPACT',
     )  # type: ignore
     states_json: StringProperty(name="标记状态", default="")  # type: ignore
+    # 大贴图计数缓存（随 .blend 保存）：total=扫描时的图片总数，图片数变了即失效
+    downscale_total: IntProperty(name="扫描时图片数", default=-1)  # type: ignore
+    downscale_n4: IntProperty(name="大于4K张数", default=0)  # type: ignore
+    downscale_n2: IntProperty(name="大于2K张数", default=0)  # type: ignore
+    downscale_n1: IntProperty(name="大于1K张数", default=0)  # type: ignore
+    downscale_n512: IntProperty(name="大于512张数", default=0)  # type: ignore

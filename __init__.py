@@ -42,13 +42,69 @@ from . import core as _core
 from . import ui as _ui
 
 
+# ── F8 = 重载脚本 ──
+# Blender 5.x 的默认键位表（presets/keyconfig/keymap_data/blender_default.py:879）
+# 只在 legacy（Blender 2.7x 键位表）分支里绑了 script.reload → F8；
+# 默认 "Blender" 键位表里 F8 是空的（Shift+F8 才是切到序列编辑器）。
+# 这里用 addon 键位表补回来：只在插件启用时存在，不写进用户键位表。
+_F8_KM = {"km": None, "kmi": None}
+
+
+def _register_f8_reload():
+    kc = bpy.context.window_manager.keyconfigs.addon
+    if kc is None:
+        return
+    km = kc.keymaps.get("Screen")
+    if km is None:
+        km = kc.keymaps.new(name="Screen", space_type="EMPTY",
+                            region_type="WINDOW")
+    # 已经存在就别重复加（F8 热重载会重新走一遍 register）
+    for kmi in km.keymap_items:
+        if kmi.idname == "script.reload" and kmi.type == "F8":
+            return
+    kmi = km.keymap_items.new("script.reload", type="F8", value="PRESS")
+    _F8_KM["km"], _F8_KM["kmi"] = km, kmi
+
+
+def _unregister_f8_reload():
+    km, kmi = _F8_KM["km"], _F8_KM["kmi"]
+    if km is not None and kmi is not None:
+        try:
+            km.keymap_items.remove(kmi)
+        except Exception:
+            pass
+    _F8_KM["km"] = _F8_KM["kmi"] = None
+
+
+def _ensure_f8_later():
+    """开机自启这条路上，addon 键位表可能还没建好（window_manager 未就绪），
+    注册时加不进去。等事件循环转起来再补一次，只跑一趟。"""
+    try:
+        _register_f8_reload()
+    except Exception:
+        pass
+    return None
+
+
 def register():
     _prefs.register()
     _core.register()
     _ui.register()  # 内部按构建版本/偏好设置决定初始模式
+    _register_f8_reload()
+    if _F8_KM["kmi"] is None:
+        try:
+            bpy.app.timers.register(_ensure_f8_later, first_interval=1.0)
+        except Exception:
+            pass
 
 
 def unregister():
+    try:
+        if bpy.app.timers.is_registered(_ensure_f8_later):
+            bpy.app.timers.unregister(_ensure_f8_later)
+    except Exception:
+        pass
+    _unregister_f8_reload()
     _ui.unregister()
     _core.unregister()
     _prefs.unregister()

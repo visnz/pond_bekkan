@@ -10,6 +10,7 @@
 # （合并自 Pond/hierarchy.py + Bekkan/STOOL_part/ParentsOps.py；
 #   面板在 ui/pond/panels/hierarchy.py 与 ui/bekkan/panels.py）
 import bpy
+from mathutils import Matrix
 
 
 # ── 共享助手（源自 Bekkan/ParentsOps.py，core/stage.py 也引用） ──
@@ -236,6 +237,13 @@ class CAMERA_OT_create_focus_object(bpy.types.Operator):
         cam.data.dof.focus_object = focus
         cam.data.show_passepartout = True
         cam.data.passepartout_alpha = 1.0
+        # 关键：parent_no_inverse_set 会把「选中物」绑定到「活跃物体」上——
+        # 先取消现有选中，再激活并选中场景摄像机，焦点空物才会被绑到摄像机下面；
+        # 之前没这一步，它被绑到了点击按钮时正选中的那个物体上。
+        for obj in context.selected_objects:
+            obj.select_set(False)
+        context.view_layer.objects.active = cam
+        cam.select_set(True)
         focus.select_set(True)
         bpy.ops.object.parent_no_inverse_set(keep_transform=True)
         focus.select_set(False)
@@ -355,48 +363,173 @@ class P2E_individual(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def _p2e_roots(objs):
+    """选中父子时只包裹最外层选中物体，保留其子树。"""
+    selected = set(objs)
+    roots = []
+    for obj in objs:
+        parent = obj.parent
+        while parent is not None and parent not in selected:
+            parent = parent.parent
+        if parent is None:
+            roots.append(obj)
+    return roots
+
+
+def _p2e_group_parent(roots, active):
+    parents = {obj.parent for obj in roots}
+    if len(parents) == 1:
+        return roots[0].parent
+    # 不同父级：取最外层原父级；不同根并列时优先活跃对象的分支。
+    candidates = []
+    preferred = None
+    active_chain = set()
+    current = active
+    while current is not None:
+        active_chain.add(current)
+        current = current.parent
+    for obj in roots:
+        parent = obj.parent
+        if parent is None:
+            continue
+        while parent.parent is not None:
+            parent = parent.parent
+        if parent not in candidates:
+            candidates.append(parent)
+        if obj in active_chain:
+            preferred = parent
+    return preferred or (candidates[0] if candidates else None)
+
+
+_P2E_TRANSFORM_FIELDS = (
+    'location', 'rotation_euler', 'rotation_quaternion', 'rotation_axis_angle', 'scale',
+    'delta_location', 'delta_rotation_euler', 'delta_rotation_quaternion', 'delta_scale',
+)
+
+
+def _p2e_transform_state(obj):
+    # 直接保存通道，失败恢复时不重分解负缩放与 delta 变换。
+    return {field: tuple(getattr(obj, field)) for field in _P2E_TRANSFORM_FIELDS}
+
+
+def _p2e_matrix_close(current, previous):
+    return all(abs(a-b) <= max(1e-5, abs(b)*1e-5)
+               for row, old_row in zip(current, previous) for a, b in zip(row, old_row))
+
+
+def _p2e_set_local_matrix(obj, matrix):
+    """PSR 记录真实相对变换；仅不能写入 PSR 的剪切残差留在父级逆矩阵。"""
+    obj.location = obj.delta_location = (0, 0, 0)
+    obj.rotation_euler = obj.delta_rotation_euler = (0, 0, 0)
+    obj.rotation_quaternion = obj.delta_rotation_quaternion = (1, 0, 0, 0)
+    obj.rotation_axis_angle = (0, 0, 0, 1)
+    obj.scale = obj.delta_scale = (1, 1, 1)
+    obj.matrix_parent_inverse = Matrix.Identity(4)
+    obj.matrix_basis = matrix
+    basis = obj.matrix_basis.copy()
+    if not _p2e_matrix_close(basis, matrix):
+        # 非均匀缩放/旋转可产生剪切，Blender 的 PSR 通道不能完整表达。
+        obj.matrix_parent_inverse = matrix @ basis.inverted()
+
+
 class P2E(bpy.types.Operator):
     bl_idname = "object.parent_to_empty_visn"
     bl_label = "所选物体 到上级"
-    bl_description = "所有所选物体到上级"
+    bl_description = "单选时上级承接变换，子级位置/旋转归零、缩放归一；Shakify相机保留摇晃并隔离基准动画、插入运镜上级；多选时在世界中心分组，子级记录相对差值，保留世界变换和子树"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         objs = _checked_objs(self, context)
         if objs is None:
             return {'CANCELLED'}
+        objs = list(objs)
         act = context.view_layer.objects.active  # 最后选中的活跃对象
-        same_parent = all(o.parent == objs[0].parent for o in objs)
-
-        if len(objs) == 1:
-            bpy.ops.object.add(type='EMPTY', location=centro(objs),
-                               rotation=objs[0].rotation_euler)
-        else:
-            bpy.ops.object.add(type='EMPTY', location=centro(objs))
-        empty = context.object
-
-        # 把空物体和子对象都移到活跃对象所在集合
-        if act is not None:
-            cols = act.users_collection
-            try:
+        context.view_layer.update()
+        roots = _p2e_roots(objs)
+        parent = _p2e_group_parent(roots, act)
+        if any(not obj.is_editable for obj in objs):
+            self.report({'WARNING'}, '所选包含不可编辑物体，未创建上级')
+            return {'CANCELLED'}
+        from . import hierarchy_shakify
+        if len(objs)==1 and hierarchy_shakify.has_shakify(objs[0]):
+            return hierarchy_shakify.parent_camera(self,context,objs[0],
+                _p2e_set_local_matrix,_p2e_matrix_close,_p2e_transform_state)
+        try:
+            parent_inverse = parent.matrix_world.inverted() if parent else Matrix.Identity(4)
+        except ValueError:
+            self.report({'WARNING'}, '父级或物体矩阵不可逆，未创建上级')
+            return {'CANCELLED'}
+        center = centro_global(objs)
+        old_roots = {obj: (obj.parent, obj.parent_type, obj.parent_bone,
+                           obj.matrix_parent_inverse.copy(), _p2e_transform_state(obj)) for obj in roots}
+        old_collections = {obj: tuple(obj.users_collection) for obj in objs}
+        tracked = set(objs)
+        pending = list(roots)
+        while pending:
+            obj = pending.pop()
+            tracked.add(obj)
+            pending.extend(obj.children)
+        worlds = {obj: obj.matrix_world.copy() for obj in tracked}
+        group_world = worlds[objs[0]].copy() if len(objs) == 1 else Matrix.Translation(center)
+        cols = tuple(act.users_collection) if act else (context.collection,)
+        empty = None
+        try:
+            empty = bpy.data.objects.new('Empty', None)
+            empty.empty_display_type = 'PLAIN_AXES'
+            for col in cols:
+                col.objects.link(empty)
+            empty.parent = parent
+            if len(objs) == 1:
+                empty.rotation_mode = objs[0].rotation_mode
+            _p2e_set_local_matrix(empty, parent_inverse @ group_world)
+            context.view_layer.update()
+            inverse = empty.matrix_world.inverted()
+            for obj in roots:
+                obj.parent = empty
+                obj.parent_type = 'OBJECT'
+                relative = Matrix.Identity(4) if len(objs) == 1 else inverse @ worlds[obj]
+                _p2e_set_local_matrix(obj, relative)
+            expected_channels = {obj: _p2e_transform_state(obj) for obj in roots}
+            # 保持既有集合规则：选中物体和新空物体放入活跃物体所在集合。
+            for obj in objs:
                 for col in cols:
-                    col.objects.link(empty)
-                context.collection.objects.unlink(empty)
-            except Exception:
-                pass
-            for o in objs:
-                for col in o.users_collection:
-                    col.objects.unlink(o)
-                for col in cols:
-                    col.objects.link(o)
-
-        if same_parent:
-            empty.parent = objs[0].parent
-
-        for o in objs:
-            o.select_set(True)
-            bpy.ops.object.parent_no_inverse_set(keep_transform=True)
-            o.select_set(False)
+                    if col not in obj.users_collection:
+                        col.objects.link(obj)
+                for col in tuple(obj.users_collection):
+                    if col not in cols:
+                        col.objects.unlink(obj)
+            context.view_layer.update()
+            matrices = [(empty.matrix_world, group_world)]
+            matrices.extend((obj.matrix_world, previous) for obj, previous in worlds.items())
+            channels_changed = any(abs(a-b) > 1e-5 for obj, previous in expected_channels.items()
+                                   for field, values in previous.items()
+                                   for a, b in zip(getattr(obj, field), values))
+            if channels_changed or any(not _p2e_matrix_close(a, b) for a, b in matrices):
+                raise RuntimeError('约束或驱动阻止记录相对变换，已恢复原层级')
+        except Exception as error:
+            for obj, (old_parent, kind, bone, mpi, channels) in old_roots.items():
+                obj.parent = old_parent
+                obj.parent_type = kind
+                obj.parent_bone = bone
+                obj.matrix_parent_inverse = mpi
+                for field, values in channels.items():
+                    setattr(obj, field, values)
+            for obj, previous in old_collections.items():
+                for col in previous:
+                    if col not in obj.users_collection:
+                        col.objects.link(obj)
+                for col in tuple(obj.users_collection):
+                    if col not in previous:
+                        col.objects.unlink(obj)
+            if empty is not None:
+                bpy.data.objects.remove(empty, do_unlink=True)
+            context.view_layer.update()
+            self.report({'WARNING'}, f'创建上级未完成：{error}')
+            return {'CANCELLED'}
+        for obj in objs:
+            obj.select_set(False)
+        empty.select_set(True)
+        context.view_layer.objects.active = empty
         return {'FINISHED'}
 
 
@@ -459,23 +592,39 @@ class P2E_anim_migrate(bpy.types.Operator):
 
         # 2) 把物体的动画迁移到上级空物体：为每个 fcurve 创建对应曲线并复制关键帧，
         #    避免依赖 NLA 或 slotted action 的绑定行为差异。
+        # Blender 5.2 起 Action 是分层结构，没有 Action.fcurves 直接访问：
+        #   读——action.layers -> layer.strips -> strip.channelbag(slot).fcurves；
+        #   写——必须先把 dst_action 赋给 empty.animation_data.action，
+        #       再调 dst_action.fcurve_ensure_for_datablock(empty, ...) 才不会报错。
         migrated = 0
         ad = obj.animation_data
         if ad and ad.action:
             src_action = ad.action
-            dst_action = bpy.data.actions.new(name=f"{obj.name}_上级")
+            src_slot = ad.action_slot
 
-            # 复制 fcurve（关键帧 + 插值 + handle + 修饰器）
-            for src_fc in src_action.fcurves:
+            src_fcurves = []
+            for layer in src_action.layers:
+                for strip in layer.strips:
+                    if strip.type != 'KEYFRAME':
+                        continue
+                    cb = strip.channelbag(src_slot) if src_slot else None
+                    if cb:
+                        src_fcurves.extend(cb.fcurves)
+
+            dst_action = bpy.data.actions.new(name=f"{obj.name}_上级")
+            empty.animation_data_create()
+            empty.animation_data.action = dst_action
+
+            for src_fc in src_fcurves:
                 try:
-                    dst_fc = dst_action.fcurves.new(
-                        data_path=src_fc.data_path,
-                        index=src_fc.array_index,
-                        action_group=src_fc.group.name if src_fc.group else ""
+                    dst_fc = dst_action.fcurve_ensure_for_datablock(
+                        empty, src_fc.data_path, index=src_fc.array_index
                     )
                 except Exception:
                     # 空物体没有的属性（如 shape key、modifier 属性）跳过
                     continue
+                # 注：不迁移 fcurve.group——实测跨 action 赋值同名分组会静默失效
+                # （不报错但读回来是 None），迁移了也没有实际效果。
 
                 # 复制关键帧
                 n = len(src_fc.keyframe_points)
@@ -507,8 +656,6 @@ class P2E_anim_migrate(bpy.types.Operator):
 
             # 清除原物体动画数据，空物体接管新 action
             obj.animation_data_clear()
-            empty.animation_data_create()
-            empty.animation_data.action = dst_action
 
         # 3) 把物体包进上级空物体：上级=空物体，物体自身变换归零（局部单位化），
         #    这样物体世界变换完全由上级空物体的动画驱动，视觉上与原动画一致。

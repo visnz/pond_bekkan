@@ -218,9 +218,8 @@ class ADDONMANAGER_OT_scan_available_categories(Operator):
                         all_categories.add(category)
 
         # 添加到可用类别列表
-        manager_category = common.PANEL_CATEGORY
         for cat_name in sorted(all_categories):
-            if cat_name == manager_category:
+            if cat_name in common.BEKKAN_CATEGORIES:
                 continue
             item = prefs.available_categories.add()
             item.name = cat_name
