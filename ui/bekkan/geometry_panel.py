@@ -18,8 +18,9 @@ class BEKKAN_PT_geometry_scripts(bpy.types.Panel):
 
     def draw(self, context):
         row = self.layout.row(align=True)
-        row.operator('node.expose_group_inputs_visn', text='封装节点入口', icon='NODETREE')
+        row.operator('node.arrange_material_visn', text='整理', icon='NODETREE')
         row.operator('node.labels_to_names_visn')
+        self.layout.operator('node.expose_group_inputs_visn', text='封装节点入口', icon='NODETREE')
 
 
 class BEKKAN_PT_compositor_scripts(bpy.types.Panel):
