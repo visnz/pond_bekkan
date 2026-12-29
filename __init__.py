@@ -6,7 +6,7 @@ bl_info = {
     "blender": (5, 2, 0),
     "location": "View3D > Sidebar（N 面板）",
     "description": "别馆工具箱 · 场景制作、动画、节点与工程管理",
-    "version": (1, 0, 0),
+    "version": (2, 0, 0),
 }
 
 
