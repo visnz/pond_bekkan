@@ -7,9 +7,6 @@ import addon_utils, bpy
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT.parent))
 assert addon_utils.enable(ROOT.name,default_set=True)
-addon=importlib.import_module(ROOT.name)
-bpy.context.preferences.addons[ROOT.name].preferences.mode='BEKKAN'
-addon.ui.apply_mode('BEKKAN')
 boxes=importlib.import_module(ROOT.name+'.core.decals')
 panel=importlib.import_module(ROOT.name+'.ui.bekkan.shader_panel')
 tools=importlib.import_module(ROOT.name+'.core.shader_tools')

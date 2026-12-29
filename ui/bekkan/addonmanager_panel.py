@@ -1,4 +1,4 @@
-# 别馆模式 · 颈椎拯救者面板 + 面板恢复/处理器逻辑
+# 别馆 · 颈椎拯救者面板 + 面板恢复/处理器逻辑
 # （迁移自 Bekkan/STOOL_part/AddonManager/ui.py；
 #   preferences.addon_show 的 module 改为动态根包名）
 import bpy

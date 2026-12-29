@@ -12,6 +12,7 @@ MODULES = [
     ("show_toon_outline", "三渲二"),
     ("show_addonmanager", "颈椎拯救者"),
     ("show_motionstyle", "运动曲线"),
+    ("show_lightdesk", "灯光台"),  # 接回原同名偏好，旧工程和面板开关不变
 ]
 
 

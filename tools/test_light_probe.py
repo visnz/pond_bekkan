@@ -186,10 +186,13 @@ try:
     assert not bpy.ops.camera.create_volume_probe_visn.poll()
     bpy.ops.object.mode_set(mode='OBJECT')
 
-    for mode in ('BEKKAN', 'POND', 'BEKKAN'):
-        addon.ui.apply_mode(mode)
+    for show_ui in (True, False, True):
+        if show_ui:
+            addon.ui.register()
+        else:
+            addon.ui.unregister()
         panel = bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_light_compose')
-        assert (panel is not None) == (mode == 'BEKKAN')
+        assert (panel is not None) == show_ui
         assert bpy.ops.camera.create_volume_probe_visn.poll()
         max_error = max(max_error, check_corner(control, probe))
 
@@ -210,7 +213,7 @@ try:
         'max_corner_error': max_error,
         'checks': ['identity_control', 'camera_space', 'corner_aim', 'shifted_frustum',
                    'legacy_probe_repair', 'idempotent_repair', 'scale_anchor', 'camera_motion',
-                   'camera_priority', 'repeat_create', 'context_guards', 'mode_switch',
+                   'camera_priority', 'repeat_create', 'context_guards', 'ui_restart',
                    'save_reopen_without_addon_or_scripts', 'reregister'],
     }))
 finally:

@@ -1,8 +1,4 @@
-# 搭建类：摄像机组 / 约束灯光 / 清理空物体 / 打开文件夹（合并核心）
-# 合并自 Bekkan/STOOL_part/StageOps.py + Pond/cam_rig.py。
-# Bekkan 两套机组（C-P / C-SP-ZT）与 Pond 的简洁机组是不同设计，双双保留；
-# Bekkan 原版 op 保留原 bl_idname。
-# （面板在 ui/bekkan/panels.py 与 ui/pond/panels/cam_rig.py）
+# 别馆搭建工具，保留原有 C-P、C-SP-ZT 与中心约束灯光。
 import math
 import os
 import platform
@@ -324,58 +320,6 @@ class AddLightWithConstraint(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class POND_OT_cam_rig_build(bpy.types.Operator):
-    """以激活物体为中心搭 Root>Orbit>Cam 三级摄像机组"""
-    bl_idname = "pond.cam_rig_build"
-    bl_label = "搭建摄像机组"
-    bl_options = {"REGISTER", "UNDO"}
-
-    height_offset: bpy.props.FloatProperty(name="高度偏移", default=3.0)
-    back_offset: bpy.props.FloatProperty(name="后退距离", default=8.0)
-    focal: bpy.props.FloatProperty(name="焦距 mm", default=50.0, min=1.0)
-    constraint_name: bpy.props.StringProperty(
-        name="对准约束名", default="对准目标",
-        description="想在别处认出这个约束就靠这个名字")
-
-    @classmethod
-    def poll(cls, context):
-        return context.active_object is not None
-
-    def execute(self, context):
-        target = context.active_object
-        center = target.matrix_world.translation.copy()
-
-        root = bpy.data.objects.new("镜头Root", None)
-        context.scene.collection.objects.link(root)
-        root.location = center
-
-        orbit = bpy.data.objects.new("Orbit", None)
-        context.scene.collection.objects.link(orbit)
-        orbit.parent = root
-
-        cam_data = bpy.data.cameras.new("镜头Cam")
-        cam = bpy.data.objects.new("镜头Cam", cam_data)
-        context.scene.collection.objects.link(cam)
-        cam.parent = orbit
-        cam.location = Vector((0, -self.back_offset, self.height_offset))
-        cam_data.lens = self.focal
-
-        point = cam.constraints.new("TRACK_TO")
-        point.name = self.constraint_name
-        point.target = target
-        point.track_axis = "TRACK_NEGATIVE_Z"
-        point.up_axis = "UP_Y"
-
-        cam_data.dof.use_dof = True
-        cam_data.dof.focus_object = target
-
-        context.scene.camera = cam
-        context.view_layer.objects.active = cam
-        cam.select_set(True)
-        self.report({"INFO"}, f"摄像机组就位：{root.name} > {orbit.name} > {cam.name}")
-        return {"FINISHED"}
-
-
 class StageLegacyFbxImport(bpy.types.Operator):
     """呼出 Blender 内置 FBX 导入器自己的文件选择/选项窗口（骨骼定向等老选项都在
     那个窗口里），不额外包任何自定义参数或逻辑——单纯图个面板里顺手点的入口。"""
@@ -422,7 +366,7 @@ def _anchor_to_bbox(context, objs, pick_z):
     """把每个物体的原点移到自身世界空间包围盒的「顶部中心」或「底部中心」
     （pick_z 从世界 Z 坐标列表里选 min 或 max）。XY 取世界空间范围的中点
     （包围盒中心，不是顶点均值——均值会被顶点密度带偏）。
-    做法与 core/organize.py 的 POND_OT_origin_bottom 一致：挪 3D 游标到
+    挪 3D 游标到
     目标点、调用 origin_set(ORIGIN_CURSOR)，再把游标和选中状态还原。"""
     sel = [o for o in objs if o.type in _ANCHOR_TYPES]
     if not sel:
@@ -624,7 +568,6 @@ _classes = (
     CSPZT_Camera,
     OpenProjectFolderOperator,
     AddLightWithConstraint,
-    POND_OT_cam_rig_build,
     StageCheckerboardLayout,
     StageLegacyFbxImport,
     StageAnchorTop,

@@ -35,7 +35,9 @@ assert module is not None and not errors, repr(errors)
 assert core._initial_display_sync() is None
 assert locked.display_type == 'BOUNDS'
 prefs = bpy.context.preferences.addons[package].preferences
-prefs.mode = 'BEKKAN'
+assert not hasattr(prefs, 'mode')
+prefs.show_lightdesk = False
+prefs.favorite_categories = 'QA_Collection'
 prefs.show_stage = False
 for iteration in range(2):
     debug = importlib.import_module(package + '.core.debug')
@@ -51,9 +53,15 @@ for iteration in range(2):
     assert bpy.app.handlers.depsgraph_update_post.count(core._on_depsgraph) == 1
     assert bpy.app.timers.is_registered(core._initial_display_sync)
     assert core._initial_display_sync() is None
-    assert bpy.context.preferences.addons[package].preferences.mode == 'BEKKAN'
+    assert not hasattr(bpy.context.preferences.addons[package].preferences, 'mode')
     assert not bpy.context.preferences.addons[package].preferences.show_stage
-    assert module.ui.current_mode() == 'BEKKAN'
+    prefs = bpy.context.preferences.addons[package].preferences
+    assert prefs.favorite_categories == 'QA_Collection' and not prefs.show_lightdesk
+    assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_lightdesk') is not None
+    assert bpy.types.Panel.bl_rna_get_subclass_py('POND_PT_lightdesk') is None
+    assert not any(k.startswith(package + '.ui.pond') for k in sys.modules)
+    assert not hasattr(module.ui, 'apply_mode')
+    assert bpy.types.Operator.bl_rna_get_subclass_py('POND_BEKKAN_OT_switch_mode') is None
     assert bpy.ops.object.manage_unselectable_visn(target_uid=str(locked.session_uid), action='EDIT') == {'FINISHED'}
     assert locked.display_type == 'TEXTURED'
     assert bpy.ops.object.manage_unselectable_visn(target_uid=str(locked.session_uid), action='LOCK') == {'FINISHED'}

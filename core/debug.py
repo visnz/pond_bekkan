@@ -184,7 +184,7 @@ def _poll_pull_job():
 class WM_OT_reload_pond_bekkan(bpy.types.Operator):
     bl_idname = 'wm.reload_pond_bekkan_visn'
     bl_label = '重载插件'
-    bl_description = '从磁盘重新加载池塘/别馆代码，保留偏好设置；快照等临时状态会清空'
+    bl_description = '从磁盘重新加载别馆代码，保留偏好设置；快照等临时状态会清空'
 
     @classmethod
     def poll(cls, context):
@@ -207,7 +207,7 @@ class WM_OT_reload_pond_bekkan(bpy.types.Operator):
                 _reload_pending = False
             return None
         bpy.app.timers.register(reload_later, first_interval=0.2)
-        self.report({'INFO'}, '正在从磁盘重载池塘/别馆插件…')
+        self.report({'INFO'}, '正在从磁盘重载别馆插件…')
         return {'FINISHED'}
 
 

@@ -1,4 +1,4 @@
-# 别馆模式 · 工具箱五面板（迁移自 Bekkan/STOOL_part/STOOL.py 的 UI 部分）
+# 别馆 · 工具箱五面板（迁移自 Bekkan/STOOL_part/STOOL.py 的 UI 部分）
 # 按钮指向 core 的 op；选择父级已从废弃的 object.select_parent_visn 重接到
 # pond.select_parents（语义等价，见 合并对照清单.md 第 4 节）。
 import bpy

@@ -1,4 +1,4 @@
-# core/snapshot.py — IPR 视口快照对比（合并核心）
+# core/snapshot.py — IPR 视口快照对比
 #
 # 合并基准：Bekkan/STOOL_part/Snapshot.py（桶桶已 debug 的版本）。
 # 相比 Pond 旧复制版的优势：逐窗口独立快照（area_id）、RGBA8 纹理（显存 1/4）、
@@ -576,19 +576,9 @@ def register():
     bpy.types.Scene.snap_expanded = bpy.props.BoolProperty(default=False)
     if _reset_on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_reset_on_load)
-    km = bpy.context.window_manager.keyconfigs.addon.keymaps.new(
-        name="3D View", space_type="VIEW_3D")
-    km.keymap_items.new("object.drag_slider", "RIGHTMOUSE", "PRESS", alt=True)
-    km.keymap_items.new("object.take_snapshot", "RIGHTMOUSE", "PRESS",
-                        ctrl=True, alt=True)
 
 
 def unregister():
-    km = bpy.context.window_manager.keyconfigs.addon.keymaps.get("3D View")
-    if km:
-        for kmi in list(km.keymap_items):
-            if kmi.idname in {"object.drag_slider", "object.take_snapshot"}:
-                km.keymap_items.remove(kmi)
     if _reset_on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_reset_on_load)
     for area_id in list(draw_hdl):
@@ -602,50 +592,3 @@ def unregister():
     del bpy.types.Scene.slider_position
     for c in reversed(_classes):
         bpy.utils.unregister_class(c)
-
-
-# ============================================================================
-# 【保留待议 · 决策点5】Pond 版快照的交互实现（点分割线附近直接拖、快照在线右）
-# 当前合并核心统一用 Bekkan 交互（快照在线左、Alt+右键任意处拖）。
-# 若蛙灾日后觉得不合适，再启用以下实现或做两个模式两套交互。
-# ----------------------------------------------------------------------------
-# class POND_OT_snap_split(bpy.types.Operator):
-#     """点住分割线左右拖,松手停"""
-#     bl_idname = "pond.snap_split"
-#     bl_label = "拖动分割线"
-#
-#     def modal(self, context, event):
-#         global _split_running
-#         wm = context.window_manager
-#         if event.type == "MOUSEMOVE":
-#             reg = context.region
-#             if reg and reg.type == "WINDOW":
-#                 wm.pond_snap_split = min(0.95, max(0.05,
-#                     event.mouse_region_x / max(1, reg.width)))
-#             _tag_redraw()
-#             return {"RUNNING_MODAL"}
-#         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
-#             _split_running = False
-#             return {"FINISHED"}
-#         if event.type == "ESC":
-#             _split_running = False
-#             return {"CANCELLED"}
-#         return {"RUNNING_MODAL"}
-#
-#     def invoke(self, context, event):
-#         global _split_running
-#         _split_running = True
-#         context.window_manager.modal_handler_add(self)
-#         return {"RUNNING_MODAL"}
-#
-# 配套的 Toggle 行为：拍完后第一次点「对比」自动进入拖线 modal
-# （原版 POND_OT_snap_toggle.invoke 末尾：
-#     wm.pond_snap_split = 0.5
-#     bpy.ops.pond.snap_split("INVOKE_DEFAULT") ）
-#
-# 绘制差异（Pond 版 _draw_overlay 的逻辑）：
-#   - 快照画在分割线右侧，左侧为实景（Bekkan 核心相反）
-#   - 分割线竖线用 (x_split,0)-(x_split,h) 即可，无 bgl 段
-#   - 遮罩画在左侧 [0, x_split]
-#   - 快照图只在 [x_split, w] 区域绘制
-# ============================================================================

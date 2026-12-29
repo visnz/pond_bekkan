@@ -20,7 +20,6 @@ state = {'step': 0}
 addon.register()
 entry = bpy.context.preferences.addons.new()
 entry.module = addon.__name__
-addon.ui.apply_mode('BEKKAN')
 if hasattr(bpy.context.preferences.view, 'show_splash'):
     bpy.context.preferences.view.show_splash = False
 scene = bpy.data.scenes.new('P2E regression')

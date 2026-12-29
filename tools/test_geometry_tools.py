@@ -205,9 +205,8 @@ menu_result = tools.expose_group_inputs(menu_parent, [menu_node])
 assert menu_result['sockets'] == 1
 assert inputs(menu_parent)[0].default_value == option
 
-ui.apply_mode('BEKKAN')
 assert hasattr(bpy.types, 'BEKKAN_PT_geometry_scripts')
-ui.apply_mode('POND')
+ui.unregister()
 assert not hasattr(bpy.types, 'BEKKAN_PT_geometry_scripts')
 addon_utils.disable(ROOT.name, default_set=True)
 assert addon_utils.enable(ROOT.name, default_set=True) is not None

@@ -1,4 +1,4 @@
-# 别馆模式 ·「✨ 灯光合成」独立面板
+# 别馆 ·「✨ 灯光合成」独立面板
 # 所选贴图2K/1K压缩、Fab节点导入与法线色彩修复入口位于shader_panel.py。
 # 双引擎 Cy 白膜适配/取消入口位于 shader_panel.py。
 # 中心约束灯光：core/stage.py；遮光板、丁达尔包围体、探针、EV 吸光体及材质渐变空物体：core/light_probe.py。

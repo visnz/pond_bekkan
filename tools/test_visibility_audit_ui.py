@@ -12,11 +12,9 @@ import bpy
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
-ui = importlib.import_module(ROOT.name + '.ui')
 panels = importlib.import_module(ROOT.name + '.ui.bekkan.panels')
 analyzer_panel = importlib.import_module(ROOT.name + '.ui.bekkan.analyzer_panel')
 light_probe = importlib.import_module(ROOT.name + '.core.light_probe')
-ui.apply_mode('BEKKAN')
 panels.unregister()
 analyzer_panel.unregister()
 analyzer_panel.BEKKAN_PT_project_checks.bl_options = set()

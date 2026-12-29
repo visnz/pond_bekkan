@@ -1,4 +1,4 @@
-"""隔离GUI：真实入口、渲染、撤销/重做、Outliner上下文、模式切换与持久化。"""
+"""隔离GUI：真实入口、渲染、撤销/重做、Outliner上下文、界面重新注册与持久化。"""
 import importlib
 import json
 import os
@@ -17,8 +17,6 @@ OUT.mkdir(parents=True, exist_ok=True)
 entry = bpy.context.preferences.addons.new()
 entry.module = ROOT.name
 addon.register()
-entry.preferences.mode = 'BEKKAN'
-addon.ui.apply_mode('BEKKAN')
 bpy.context.preferences.view.show_splash = False
 bpy.context.preferences.edit.use_global_undo = True
 area = next(a for a in bpy.context.screen.areas if a.type == 'VIEW_3D')
@@ -120,12 +118,12 @@ def advance():
                     assert bpy.ops.scene.collection_lookdev_visn('INVOKE_DEFAULT', True) == {'FINISHED'}
                 assert bpy.context.scene != look
                 state['outliner_context'] = True
-                addon.ui.apply_mode('POND')
+                addon.ui.unregister()
                 assert ld.SCENE_OT_collection_lookdev_visn.is_registered
                 assert bpy.types.Panel.bl_rna_get_subclass_py('VIEW3D_PT_stage_visn') is None
-                addon.ui.apply_mode('BEKKAN')
+                addon.ui.register()
                 assert bpy.types.Panel.bl_rna_get_subclass_py('VIEW3D_PT_stage_visn')
-                state['mode_switch'] = True
+                state['ui_restart'] = True
                 bpy.ops.wm.save_as_mainfile(filepath=str(OUT / 'lookdev.blend'))
                 # 展开已有搭建面板，确保新增按钮经过真实 draw 路径。
                 assert 'CANCELLED' not in bpy.ops.wm.call_panel(name='BEKKAN_PT_stage_setup', keep_open=True)

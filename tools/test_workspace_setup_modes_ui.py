@@ -30,7 +30,6 @@ report_class.invoke = capture
 addon.register()
 entry = bpy.context.preferences.addons.new()
 entry.module = addon.__name__
-addon.ui.apply_mode('BEKKAN')
 bpy.context.preferences.view.show_splash = False
 if setup.scene_setup_mode(bpy.context.scene) != 'DEFAULT':
     new_scene('GUI empty bootstrap')

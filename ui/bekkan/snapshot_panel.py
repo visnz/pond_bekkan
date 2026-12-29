@@ -1,4 +1,4 @@
-# 别馆模式 · 快照面板（逻辑在 core/snapshot.py，迁移自 Bekkan/STOOL_part/Snapshot.py）
+# 别馆 · 快照面板（逻辑在 core/snapshot.py，迁移自 Bekkan/STOOL_part/Snapshot.py）
 # 布局与蛙灾面板统一：眼睛按钮+拍摄快照平铺一行。
 import bpy
 

@@ -3,8 +3,6 @@ import bpy
 
 from ...core.playblast import get_settings, legacy_preferences
 
-_keymaps = []
-
 
 def draw_controls(layout, context):
     settings = get_settings(context)
@@ -117,19 +115,9 @@ def register():
     bpy.utils.register_class(BEKKAN_PT_playblast_popover)
     bpy.types.VIEW3D_MT_editor_menus.append(draw_header)
     bpy.types.VIEW3D_MT_object_context_menu.prepend(draw_context)
-    # 原插件启用时由其管理快捷键，避免两个版本抢同一组合键。
-    keyconfig = bpy.context.window_manager.keyconfigs.addon
-    if keyconfig and legacy_preferences(bpy.context) is None:
-        keymap = keyconfig.keymaps.new(name='Screen', space_type='EMPTY')
-        for identifier, key in (('render.replay_playblast_visn', 'F11'), ('render.playblast_visn', 'F12')):
-            item = keymap.keymap_items.new(identifier, type=key, value='PRESS', ctrl=True, shift=True)
-            _keymaps.append((keymap, item))
 
 
 def unregister():
-    for keymap, item in _keymaps:
-        keymap.keymap_items.remove(item)
-    _keymaps.clear()
     bpy.types.VIEW3D_MT_editor_menus.remove(draw_header)
     bpy.types.VIEW3D_MT_object_context_menu.remove(draw_context)
     bpy.utils.unregister_class(BEKKAN_PT_playblast_popover)

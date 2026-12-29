@@ -271,7 +271,11 @@ def register():
 
 def unregister():
     ns = bpy.app.driver_namespace
-    for c in reversed(tuple(ns.pop(_NS_KEY, ()) or ())):
+    # 重开文件会清空 driver_namespace，已注册的面板类仍然存在。
+    # 热重载优先取实际注册的类，丢失记录时只清理本模块自有的类。
+    for c in reversed(tuple(ns.pop(_NS_KEY, None) or _classes)):
+        if not c.is_registered:
+            continue
         try:
             bpy.utils.unregister_class(c)
         except Exception:

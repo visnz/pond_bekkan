@@ -14,9 +14,6 @@ sys.path.insert(0, str(ROOT.parent))
 OUT = ROOT / 'temp' / ('normal-ui-' + str(bpy.app.version[1]))
 OUT.mkdir(parents=True, exist_ok=True)
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
-addon = importlib.import_module(ROOT.name)
-bpy.context.preferences.addons[ROOT.name].preferences.mode = 'BEKKAN'
-addon.ui.apply_mode('BEKKAN')
 md = importlib.import_module(ROOT.name + '.core.material_detail')
 mat = bpy.data.materials.new('Normal UI material')
 mat.use_nodes = True

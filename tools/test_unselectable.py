@@ -155,13 +155,17 @@ try:
     assert bpy.ops.object.manage_unselectable_visn(target_uid=uid, action='EDIT') == {'CANCELLED'}
     assert {o.name for o in shown()} == {blocked.name}
 
-    for mode in ('BEKKAN', 'POND', 'BEKKAN'):
-        addon.ui.apply_mode(mode)
+    for show_ui in (True, False, True):
+        if show_ui:
+            addon.ui.register()
+        else:
+            addon.ui.unregister()
         panel = bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_unselectable')
-        assert (panel is not None) == (mode == 'BEKKAN')
+        assert (panel is not None) == show_ui
         assert blocked in shown()
         if panel:
-            assert panel.bl_parent_id == '' and panel.bl_order == 0
+            assert panel.bl_parent_id == '' and panel.bl_order == 30
+            assert panel.bl_category == '别馆管理'
 
     assert action(blocked, 'EDIT') == {'FINISHED'}
     kept_name = blocked.name
@@ -195,7 +199,7 @@ try:
     assert blocked in shown()
     assert blocked.display_type == 'BOUNDS'
     assert bpy.context.scene.objects['Cube'].display_type == 'WIRE'
-    print('PASS_UNSELECTABLE: live filtering, display bounds/textured, search, edit/relock/forget, collections, hidden, scenes, deletion, mode switch, file reload, lifecycle')
+    print('PASS_UNSELECTABLE: live filtering, display bounds/textured, search, edit/relock/forget, collections, hidden, scenes, deletion, UI restart, file reload, lifecycle')
 finally:
     if registered:
         addon.unregister()
