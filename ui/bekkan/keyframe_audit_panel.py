@@ -4,6 +4,7 @@ import textwrap
 
 import bpy
 
+from ...core.curve_sync import channel_label
 from ...core import keyframe_audit as audit
 from ...core import keyframe_audit_navigation as navigation
 from .prefs import module_enabled
@@ -119,11 +120,42 @@ class BEKKAN_PT_keyframe_audit_graph(bpy.types.Panel):
     def poll(cls,context):
         return module_enabled('show_rig_animation') and context.space_data.mode=='FCURVES'
 
-    def draw(self,context):draw_controls(self.layout,context)
+    def draw(self,context):
+        _draw_curve_sync(self.layout, context.scene.curve_sync_visn)
+        self.layout.separator()
+        draw_controls(self.layout,context)
+
+
+class BEKKAN_UL_curve_sync_groups(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname):
+        ref = item.mother
+        name = ref.owner.name if ref.owner else '已删除对象'
+        layout.label(text=f'{name} · {channel_label(ref.path, ref.index)}')
+
+
+def _draw_curve_sync(layout, state):
+    row = layout.row(align=True)
+    row.operator('anim.curve_sync_visn', text='设为母线').operation = 'MOTHER'
+    sync = row.row(align=True)
+    group = state.current
+    sync.enabled = group is not None
+    sync.operator('anim.curve_sync_visn', text='同步子线').operation = 'SYNC'
+    if group is None:
+        return
+    if len(state.groups) > 1:
+        layout.template_list('BEKKAN_UL_curve_sync_groups', '', state, 'groups', state, 'index', rows=2)
+    mother = group.mother
+    layout.label(text=mother.owner.name if mother.owner else '母线对象已删除', icon='FCURVE')
+    layout.label(text=channel_label(mother.path, mother.index))
+    row = layout.row(align=True)
+    count = len(group.children)
+    row.operator('anim.curve_sync_visn', text=f'记录子线（{count}）').operation = 'RECORD'
+    row.operator('anim.curve_sync_visn', text='', icon='X').operation = 'REMOVE'
 
 
 _classes=(BEKKAN_UL_keyframe_audit,WM_OT_keyframe_audit_report_visn,
-          WM_OT_keyframe_audit_copy_visn,BEKKAN_PT_keyframe_audit_graph,BEKKAN_PT_keyframe_audit_rig)
+          WM_OT_keyframe_audit_copy_visn,BEKKAN_UL_curve_sync_groups,
+          BEKKAN_PT_keyframe_audit_graph,BEKKAN_PT_keyframe_audit_rig)
 
 
 def register():

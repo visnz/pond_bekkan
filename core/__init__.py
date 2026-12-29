@@ -8,7 +8,8 @@ from . import (snapshot, hierarchy, stage, anime, breath, skirt_autosway, render
                workspace_setup, autoblend, fab_material, visibility_audit,
                file_size_audit, geometry_tools, fotosketcher, material_stl_export,
                world_sun_calc, motionstyle, node_tools, playblast, lookdev, material_detail, decals, decal_folders, decal_order,
-               keyframe_audit, shader_bake, camera_center_edit, ridge_select, hair_weight, alpha_mask)
+               keyframe_audit, shader_bake, camera_center_edit, ridge_select, hair_weight, alpha_mask,
+               curve_sync)
 
 _MODULES = (
     snapshot, hierarchy, stage, anime, breath, skirt_autosway, render_preset, texture,
@@ -21,6 +22,7 @@ _MODULES = (
     shader_bake,
     camera_center_edit,
     ridge_select, hair_weight, alpha_mask,
+    curve_sync,
 )
 
 
