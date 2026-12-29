@@ -42,9 +42,9 @@ def topology(tree):
             for l in tree.links}
 
 
-def check_layout(tree, *, left_to_right=True, ui_scale=1):
+def check_layout(tree, *, left_to_right=True, ui_scale=1, stack=()):
     for a, b in combinations(tree.nodes, 2):
-        if a.parent != b.parent:
+        if a.parent != b.parent or (a in stack and b in stack):
             continue
         aw, ah = tools._node_size(a, ui_scale)
         bw, bh = tools._node_size(b, ui_scale)
@@ -257,6 +257,49 @@ try:
         assert topology(comp) == comp_topology and topology(inner) == inner_topology
     area.type = 'VIEW_3D'
 
+    # 几何节点：同一多输入插口按原有插槽顺序错位叠放，同时给其他节点留足位置。
+    geometry = bpy.data.node_groups.new('Arrange geometry', 'GeometryNodeTree')
+    geometry.interface.new_socket(name='Geometry', in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    output = geometry.nodes.new('NodeGroupOutput')
+    join = geometry.nodes.new('GeometryNodeJoinGeometry')
+    preview = geometry.nodes.new('GeometryNodeTransform')
+    sources = [geometry.nodes.new('GeometryNodeObjectInfo') for _ in range(4)]
+    for i, node in enumerate(sources):
+        node.width = 145 + 20 * i
+        node.select = i % 2 == 0
+    for node in (sources[2], sources[0], sources[3], sources[1]):
+        geometry.links.new(node.outputs['Geometry'], join.inputs[0])
+    geometry.links.new(sources[3].outputs['Geometry'], preview.inputs['Geometry'])
+    geometry.links.new(join.outputs['Geometry'], output.inputs['Geometry'])
+    original_order = [(l.from_node, l.multi_input_sort_id) for l in join.inputs[0].links]
+    stack = [node for node, _ in sorted(original_order, key=lambda entry: -entry[1])
+             if node != sources[3]]
+    original_links = topology(geometry)
+    selection = [node.select for node in geometry.nodes]
+    output_pos = output.location.copy()
+
+    area.type = 'NODE_EDITOR'
+    area.ui_type = 'GeometryNodeTree'
+    region = next(r for r in area.regions if r.type == 'WINDOW')
+    with bpy.context.temp_override(area=area, region=region):
+        editor = area.spaces.active
+        editor.pin = True
+        editor.node_tree = geometry
+        assert tools.current_geometry_tree(bpy.context) == geometry
+        assert bpy.ops.node.arrange_material_visn() == {'FINISHED'}
+        for upper, lower in zip(stack, stack[1:]):
+            assert upper.location.x + upper.width > lower.location.x + lower.width
+            assert 0 < upper.location.y - lower.location.y < tools._node_size(upper, 1)[1]
+        check_layout(geometry, stack=stack)
+        assert output.location == output_pos
+        assert topology(geometry) == original_links
+        assert [(l.from_node, l.multi_input_sort_id) for l in join.inputs[0].links] == original_order
+        assert [node.select for node in geometry.nodes] == selection
+        arranged = canvas(geometry)
+        assert bpy.ops.node.arrange_material_visn() == {'FINISHED'}
+        assert canvas(geometry) == arranged
+    area.type = 'VIEW_3D'
+
     icons = bpy.types.UILayout.bl_rna.functions['operator'].parameters['icon'].enum_items
     assert 'NODETREE' in icons and 'IMAGE_DATA' in icons
     for show_ui in (True, False, True):
@@ -269,6 +312,6 @@ try:
         if panel:
             assert panel.bl_space_type == 'NODE_EDITOR'
     print('PASS_SHADER_TOOLS', bpy.app.version_string,
-          '9-node reference, no overlap, left-to-right links, frames, spare nodes, nested group preservation, idempotence, context, selected Non-Color, cycles, UI registration')
+          '9-node reference, no overlap, left-to-right links, frames, spare nodes, nested group preservation, idempotence, context, selected Non-Color, cycles, geometry stacks, UI registration')
 finally:
     addon.unregister()

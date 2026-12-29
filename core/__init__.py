@@ -12,7 +12,7 @@ _MODULE_NAMES = (
     'motionstyle', 'node_tools', 'playblast', 'lookdev',
     'material_detail', 'decals', 'decal_folders', 'decal_order',
     'keyframe_audit', 'shader_bake', 'camera_center_edit', 'ridge_select',
-    'hair_weight', 'alpha_mask',
+    'hair_weight', 'alpha_mask', 'curve_sync',
 )
 
 _MODULES = tuple(import_module('.' + name, __name__) for name in _MODULE_NAMES)

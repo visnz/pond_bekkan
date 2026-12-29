@@ -53,12 +53,18 @@ def enable():
     assert bake.usable_outputs is bake.selection.usable_outputs
     assert isinstance(mod.core._registry, mod.lifecycle.Registry)
     assert isinstance(mod.ui.bekkan._panels, mod.lifecycle.Registry)
+    assert mod.core._MODULES.count(mod.core.curve_sync) == 1
+    assert hasattr(bpy.types.Scene, 'curve_sync_visn')
+    assert bpy.ops.anim.curve_sync_visn.get_rna_type()
+    assert bpy.types.UIList.bl_rna_get_subclass_py('BEKKAN_UL_curve_sync_groups')
     return mod
 
 
 def disable():
     addon_utils.disable(ROOT.name, default_set=False, refresh_handled=True, handle_error=errors.append)
     assert not errors, errors
+    assert not hasattr(bpy.types.Scene, 'curve_sync_visn')
+    assert bpy.types.UIList.bl_rna_get_subclass_py('BEKKAN_UL_curve_sync_groups') is None
 
 
 addon = enable()

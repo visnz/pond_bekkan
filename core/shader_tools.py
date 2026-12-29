@@ -1,8 +1,9 @@
-# 别馆 Shader 脚本：只在当前材质的当前编辑层工作。
+# 别馆节点脚本：整理材质、合成和几何节点的当前编辑层，其余工具用于材质。
 from collections import defaultdict, deque
 from graphlib import CycleError, TopologicalSorter
 import bpy
 from . import image_downscale, texture_resolution
+from .geometry_tools import current_geometry_tree
 
 
 _LAYOUT_OUTPUT_TYPES = {'OUTPUT_MATERIAL', 'GROUP_OUTPUT', 'COMPOSITE'}
@@ -218,6 +219,57 @@ def _check_shader_cycles(nodes, links):
         raise ValueError('检测到节点循环连线：' + ' → '.join(names)) from None
 
 
+def _multi_input_stacks(links):
+    """同父框、只连到同一个多输入插口的节点可以作为一组摆放。"""
+    by_source = defaultdict(list)
+    for link in links:
+        by_source[link.from_node].append(link)
+    by_input = defaultdict(list)
+    for node, outgoing in by_source.items():
+        if len(outgoing) != 1 or node.type in {'FRAME', 'REROUTE'}:
+            continue
+        link = outgoing[0]
+        if link.to_socket.is_multi_input and link.is_valid and not link.is_muted:
+            by_input[node.parent, link.to_socket].append(link)
+    by_parent = defaultdict(list)
+    for (parent, _), group in by_input.items():
+        if len(group) > 1:
+            group.sort(key=lambda link: (-link.multi_input_sort_id, link.from_node.name))
+            by_parent[parent].append([link.from_node for link in group])
+    return by_parent
+
+
+def _layout_with_stacks(nodes, sizes, links, stacks, horizontal_gap, vertical_gap):
+    if not stacks:
+        return _layout_level(nodes, sizes, links, horizontal_gap, vertical_gap, frame_layout=True)
+
+    owners = {}
+    offsets = {}
+    packed_sizes = sizes.copy()
+    for members in stacks:
+        lead = members[0]
+        widest = max(sizes[n][0] for n in members)
+        dx = max(24.0, min(48.0, min(sizes[n][0] for n in members) * 0.2))
+        height = drop = 0.0
+        for index, node in enumerate(members):
+            width, node_height = sizes[node]
+            x = widest - width + (len(members) - index - 1) * dx
+            owners[node] = lead
+            offsets[node] = (x, -drop)
+            height = max(height, drop + node_height)
+            drop += max(52.0, node_height * 0.44)
+        packed_sizes[lead] = (widest + (len(members) - 1) * dx, height)
+
+    units = [node for node in nodes if owners.get(node, node) == node]
+    unit_links = [(owners.get(source, source), owners.get(target, target), port)
+                  for source, target, port in links]
+    positions, size = _layout_level(units, packed_sizes, unit_links, horizontal_gap,
+                                   vertical_gap, frame_layout=True)
+    positions.update({node: (positions[owners[node]][0] + x, positions[owners[node]][1] + y)
+                      for node, (x, y) in offsets.items()})
+    return positions, size
+
+
 def arrange_shader_tree(tree, horizontal_gap=110.0, vertical_gap=65.0, ui_scale=1.0):
     """只改变本层节点位置及框架尺寸，不进入引用的节点组，不改连线/参数。"""
     nodes = list(tree.nodes)
@@ -225,6 +277,7 @@ def arrange_shader_tree(tree, horizontal_gap=110.0, vertical_gap=65.0, ui_scale=
         return 0
     node_links = list(tree.links)
     _check_shader_cycles(nodes, node_links)
+    stacks = _multi_input_stacks(node_links) if tree.bl_idname == 'GeometryNodeTree' else {}
     children = defaultdict(list)
     for node in nodes:
         children[node.parent].append(node)
@@ -253,8 +306,8 @@ def arrange_shader_tree(tree, horizontal_gap=110.0, vertical_gap=65.0, ui_scale=
             target = _owner_at_level(target, parent)
             if source in siblings and target in siblings and source != target:
                 level_links.append((source, target, port))
-        positions, size = _layout_level(siblings, sizes, level_links, horizontal_gap, vertical_gap,
-                                       frame_layout=True)
+        positions, size = _layout_with_stacks(siblings, sizes, level_links, stacks.get(parent),
+                                             horizontal_gap, vertical_gap)
         planned.update(positions)
         return size
 
@@ -385,7 +438,8 @@ class _MaterialShaderOperator:
 class NODE_OT_arrange_material_visn(bpy.types.Operator):
     bl_idname = 'node.arrange_material_visn'
     bl_label = '整理当前节点'
-    bl_description = '按连线从左到右分列并错开分支，整理当前编辑层的全部节点；保留连线和参数，支持撤销'
+    bl_description = ('按连线从左到右整理当前编辑层；几何节点中接入同一多输入插口的独立分支错位叠放。'
+                      '保留连线和参数，支持撤销')
     bl_options = {'REGISTER', 'UNDO'}
 
     horizontal_gap: bpy.props.FloatProperty(name='水平间距', default=110, min=30, max=1000)
@@ -393,9 +447,9 @@ class NODE_OT_arrange_material_visn(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        tree = current_material_tree(context) or current_compositor_tree(context)
+        tree = current_material_tree(context) or current_compositor_tree(context) or current_geometry_tree(context)
         if tree is None:
-            cls.poll_message_set('请打开材质或合成节点树')
+            cls.poll_message_set('请打开材质、合成或几何节点树')
             return False
         if not tree.is_editable:
             cls.poll_message_set('当前节点树为不可编辑的链接数据')
@@ -403,7 +457,7 @@ class NODE_OT_arrange_material_visn(bpy.types.Operator):
         return True
 
     def execute(self, context):
-        tree = current_material_tree(context) or current_compositor_tree(context)
+        tree = current_material_tree(context) or current_compositor_tree(context) or current_geometry_tree(context)
         try:
             count = arrange_shader_tree(tree, self.horizontal_gap, self.vertical_gap,
                                         max(context.preferences.system.ui_scale, 1.0))
