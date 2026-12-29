@@ -199,15 +199,12 @@ t=[0,.5,1,1.5,2,2.5,3,4,5,6,7,8]
 v=[x*.001+(2 if x==3 else 0) for x in t]
 assert audit.calc.spikes(t,v)[0]['predicted']==[.003]
 print('PASS_DENSE_GATES_CONSTANT_MODIFIER_SPARSE_NONUNIFORM_TIME')
-prefs=bpy.context.preferences.addons[ROOT.name].preferences
-prefs.mode='POND'
-importlib.import_module(ROOT.name).ui.apply_mode('POND')
+importlib.import_module(ROOT.name).ui.unregister()
 assert hasattr(bpy.types.WindowManager,'keyframe_audit_visn')
 assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_keyframe_audit_graph') is None
-prefs.mode='BEKKAN'
-importlib.import_module(ROOT.name).ui.apply_mode('BEKKAN')
+importlib.import_module(ROOT.name).ui.register()
 assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_keyframe_audit_graph') is not None
-print('PASS_CORE_RESIDENT_UI_MODE_SWITCH')
+print('PASS_CORE_RESIDENT_UI_RESTART')
 audit.publish(bpy.context,report)
 action_name=action.name
 bpy.ops.wm.save_as_mainfile(filepath=str(OUT/'character_audit.blend'))

@@ -12,9 +12,6 @@ import bpy
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT.parent))
 assert addon_utils.enable(ROOT.name,default_set=True)
-addon=importlib.import_module(ROOT.name)
-bpy.context.preferences.addons[ROOT.name].preferences.mode='BEKKAN'
-addon.ui.apply_mode('BEKKAN')
 md=importlib.import_module(ROOT.name+'.core.material_detail')
 OUT=ROOT/'temp'/('detail-sync-ui-'+str(bpy.app.version[1]))
 OUT.mkdir(parents=True,exist_ok=True)

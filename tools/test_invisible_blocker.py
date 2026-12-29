@@ -140,6 +140,8 @@ try:
     icons = bpy.types.UILayout.bl_rna.functions['prop'].parameters['icon'].enum_items
     calls = []
     class Layout:
+        def row(self, **kwargs):
+            return self
         def column(self, **kwargs):
             return self
         def operator(self, idname, **kwargs):
@@ -150,10 +152,13 @@ try:
     BEKKAN_PT_light_compose.draw(SimpleNamespace(layout=Layout()), bpy.context)
     assert calls[:2] == ['object.add_light_with_constraint', 'object.create_invisible_blocker_visn']
     assert 'object.add_light_with_constraint' not in VIEW3D_PT_stage_visn.draw.__code__.co_consts
-    for mode in ('BEKKAN', 'POND', 'BEKKAN'):
-        addon.ui.apply_mode(mode)
+    for show_ui in (True, False, True):
+        if show_ui:
+            addon.ui.register()
+        else:
+            addon.ui.unregister()
         assert bpy.ops.object.create_invisible_blocker_visn.poll()
-    print('PASS_INVISIBLE_BLOCKER: center, parent/track, mesh, output-only material, visibility, selection, reuse, rollback, UI placement, modes')
+    print('PASS_INVISIBLE_BLOCKER: center, parent/track, mesh, output-only material, visibility, selection, reuse, rollback, UI placement, UI restart')
 
     if '--render' in sys.argv:
         render_scene = bpy.data.scenes.new('InvisibleBlockerRenderTest')

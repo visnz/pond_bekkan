@@ -1,14 +1,4 @@
-# 父子级：打组/拎出/释放/选择父级（合并核心）
-#
-# 重要更正（合并核查发现，已更新进 合并对照清单.md 第 4 节）：
-# 两项目的「父子级」工具大部分**语义不同**，并非同一功能的两种实现：
-#   - Pond「所选打组」= 直接挂到激活物体下；Bekkan「到上级」= 新建空物体包裹
-#   - Pond「拎出」= 保子树摘自己；Bekkan「拎出」= 孩子先释放给上级、再摘自己
-#   - Pond「拎出并删除」= 删原父级链；Bekkan「拎出并删除」= 删所选物体自己
-# 因此除「选择父级」（语义等价，采用 Pond 实现）外，两边 op 全部保留、忠实移植。
-# Bekkan 独有 op 保留原 bl_idname（_visn / camera.*），Pond op 保留 pond.*。
-# （合并自 Pond/hierarchy.py + Bekkan/STOOL_part/ParentsOps.py；
-#   面板在 ui/pond/panels/hierarchy.py 与 ui/bekkan/panels.py）
+# 层级工具沿用 Bekkan/ParentsOps.py。选择上级来自 Pond/hierarchy.py，保留原操作符 ID。
 import bpy
 from mathutils import Matrix
 
@@ -53,72 +43,6 @@ def _release_children(obj):
         ch.select_set(False)
 
 
-class _Ctx:
-    """改父级时保持世界矩阵不变：with _Ctx(obj): obj.parent = xxx（源自 Pond）"""
-
-    def __init__(self, obj):
-        self._obj = obj
-        self._m = None
-
-    def __enter__(self):
-        self._m = self._obj.matrix_world.copy()
-        return self._obj
-
-    def __exit__(self, *a):
-        self._obj.matrix_world = self._m
-
-
-def _active_parent(context):
-    parent = context.active_object
-    children = [o for o in context.selected_objects if o != parent]
-    if not parent or not children:
-        return None, None
-    return parent, children
-
-
-# ══════════════════════════════════════════════════════════
-# Pond 原版 op（忠实平移）
-# ══════════════════════════════════════════════════════════
-
-class POND_OT_group_to_parent(bpy.types.Operator):
-    """把其他所选物体挂到激活物体下面（世界变换不变）"""
-    bl_idname = "pond.group_to_parent"
-    bl_label = "所选打组"
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        p, c = _active_parent(context)
-        return p is not None
-
-    def execute(self, context):
-        parent, children = _active_parent(context)
-        for child in children:
-            with _Ctx(child):
-                child.parent = parent
-        self.report({"INFO"}, f"{len(children)} 个 → 「{parent.name}」")
-        return {"FINISHED"}
-
-
-class POND_OT_group_each(bpy.types.Operator):
-    """每个被选物体带上它自己的子树，各自挂到激活物体下面"""
-    bl_idname = "pond.group_each"
-    bl_label = "单独每个打组"
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        p, c = _active_parent(context)
-        return p is not None
-
-    def execute(self, context):
-        parent, children = _active_parent(context)
-        for child in children:
-            with _Ctx(child):
-                child.parent = parent
-        return {"FINISHED"}
-
-
 class POND_OT_select_parents(bpy.types.Operator):
     """选中所有所选物体的直接父级（语义与 Bekkan SelectParent 等价，采用本实现）"""
     bl_idname = "pond.select_parents"
@@ -136,76 +60,6 @@ class POND_OT_select_parents(bpy.types.Operator):
         context.view_layer.objects.active = next(iter(parents))
         return {"FINISHED"}
 
-
-class POND_OT_release_up(bpy.types.Operator):
-    """把所选物体从父级里提出来，挂到祖父级（没祖父就回场景根）"""
-    bl_idname = "pond.release_up"
-    bl_label = "释放到上级（自身上移）"
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        return any(o.parent for o in context.selected_objects)
-
-    def execute(self, context):
-        for obj in context.selected_objects:
-            if obj.parent:
-                with _Ctx(obj):
-                    obj.parent = obj.parent.parent
-        return {"FINISHED"}
-
-
-class POND_OT_extract(bpy.types.Operator):
-    """把所选物体连同子树整体拎出所有层级，回到场景根"""
-    bl_idname = "pond.extract"
-    bl_label = "拎出(带全家)"
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        return any(o.parent for o in context.selected_objects)
-
-    def execute(self, context):
-        for obj in context.selected_objects:
-            if obj.parent:
-                with _Ctx(obj):
-                    obj.parent = None
-        return {"FINISHED"}
-
-
-class POND_OT_extract_delete(bpy.types.Operator):
-    """拎出所选物体，把它原来的整个父级链删掉"""
-    bl_idname = "pond.extract_delete"
-    bl_label = "拎出并删除原层级"
-    bl_options = {"REGISTER", "UNDO"}
-
-    @classmethod
-    def poll(cls, context):
-        return any(o.parent for o in context.selected_objects)
-
-    def invoke(self, context, event):
-        return context.window_manager.invoke_confirm(self, event)
-
-    def execute(self, context):
-        doomed = set()
-        for obj in context.selected_objects:
-            p = obj.parent
-            while p:
-                doomed.add(p)
-                p = p.parent
-        for obj in context.selected_objects:
-            if obj.parent:
-                with _Ctx(obj):
-                    obj.parent = None
-        doomed -= set(context.selected_objects)
-        for d in doomed:
-            bpy.data.objects.remove(d, do_unlink=True)
-        return {"FINISHED"}
-
-
-# ══════════════════════════════════════════════════════════
-# Bekkan 原版 op（忠实平移，保留原 bl_idname）
-# ══════════════════════════════════════════════════════════
 
 class CAMERA_OT_create_focus_object(bpy.types.Operator):
     """创建对焦对象+黑框"""
@@ -682,14 +536,7 @@ class P2E_anim_migrate(bpy.types.Operator):
 
 
 _classes = (
-    # Pond
-    POND_OT_group_to_parent,
-    POND_OT_group_each,
     POND_OT_select_parents,
-    POND_OT_release_up,
-    POND_OT_extract,
-    POND_OT_extract_delete,
-    # Bekkan
     CAMERA_OT_create_focus_object,
     SoloPick,
     SoloPick_delete,

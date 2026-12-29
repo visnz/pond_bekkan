@@ -1,4 +1,4 @@
-"""隔离 P2E 分组回归：中心、父级策略、世界变换/子树及 Pond 行为。"""
+"""隔离 P2E 分组回归：中心、父级策略、世界变换、子树及选择上级。"""
 import importlib
 import math
 from pathlib import Path
@@ -179,7 +179,7 @@ def test_single_and_collections():
     print('PASS single_zero_psr_rotation_modes_delta_subtree_move_and_collections')
 
 
-def test_cancel_and_pond():
+def test_cancel_and_parent_selection():
     new_scene('Singular parent')
     parent = obj('Zero scale parent')
     parent.scale.x = 0
@@ -188,20 +188,19 @@ def test_cancel_and_pond():
     before = set(bpy.context.scene.objects)
     assert bpy.ops.object.parent_to_empty_visn() == {'CANCELLED'}
     assert set(bpy.context.scene.objects) == before and a.parent == b.parent == parent
-    new_scene('Pond unchanged')
-    outer = obj('Outer', (5,0,0))
-    parent = obj('Pond active parent', (3,1,0), outer)
-    child = obj('Pond child', (7,2,0))
-    select([parent,child], parent)
+    new_scene('Parent selection')
+    outer = obj('Outer', (5, 0, 0))
+    parent = obj('Direct parent', (3, 1, 0), outer)
+    child = obj('Child', (7, 2, 0), parent)
+    other = obj('Second child', (4, 1, 0), parent)
+    select([child, other], child)
     world = child.matrix_world.copy()
-    assert bpy.ops.pond.group_to_parent() == {'FINISHED'}
-    bpy.context.view_layer.update()
+    assert bpy.ops.pond.select_parents() == {'FINISHED'}
+    assert set(bpy.context.selected_objects) == {parent}
+    assert bpy.context.view_layer.objects.active == parent
     assert child.parent == parent and close(child.matrix_world, world)
-    select([child])
-    assert bpy.ops.pond.release_up() == {'FINISHED'}
-    bpy.context.view_layer.update()
-    assert child.parent == outer and close(child.matrix_world, world)
-    print('PASS singular_parent_cancel_and_pond_behavior')
+    assert parent.parent == outer
+    print('PASS singular_parent_cancel_and_direct_parent_selection')
 
 
 def test_constraints_and_restore():
@@ -283,7 +282,7 @@ try:
         test_different_parents()
         test_selected_parent_child()
         test_single_and_collections()
-        test_cancel_and_pond()
+        test_cancel_and_parent_selection()
         test_constraints_and_restore()
         test_special_parents()
     print('PASS_PARENT_TO_EMPTY', bpy.app.version_string)

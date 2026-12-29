@@ -14,11 +14,9 @@ suffix = f'{bpy.app.version[0]}{bpy.app.version[1]}'
 bpy.ops.wm.open_mainfile(filepath=str(ROOT / 'temp' / f'file-size{suffix}' / 'zst.blend'), load_ui=False)
 sys.path.insert(0, str(ROOT.parent))
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
-ui = importlib.import_module(ROOT.name + '.ui')
 panels = importlib.import_module(ROOT.name + '.ui.bekkan.panels')
 analyzer_panel = importlib.import_module(ROOT.name + '.ui.bekkan.analyzer_panel')
 audit = importlib.import_module(ROOT.name + '.core.file_size_audit')
-ui.apply_mode('BEKKAN')
 panels.unregister()
 analyzer_panel.unregister()
 analyzer_panel.BEKKAN_PT_project_checks.bl_options = set()

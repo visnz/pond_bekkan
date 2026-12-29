@@ -12,10 +12,8 @@ import bpy
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
-ui = importlib.import_module(ROOT.name + '.ui')
 tools = importlib.import_module(ROOT.name + '.core.geometry_tools')
 panel = importlib.import_module(ROOT.name + '.ui.bekkan.geometry_panel')
-ui.apply_mode('BEKKAN')
 state = {'step': 0, 'draws': 0, 'draw_error': None}
 panel.unregister()
 original_draw = panel.BEKKAN_PT_geometry_scripts.draw

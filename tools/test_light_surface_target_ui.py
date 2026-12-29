@@ -19,7 +19,6 @@ addon.ui.bekkan.light_compose_panel.BEKKAN_PT_light_compose.bl_options = set()
 addon.register()
 entry = bpy.context.preferences.addons.new()
 entry.module = addon.__name__
-addon.ui.apply_mode('BEKKAN')
 bpy.context.preferences.view.show_splash = False
 scene, light, child, front = fixture()
 state = {'step': 0, 'light': light.name, 'child': child.name, 'uid': light.session_uid}

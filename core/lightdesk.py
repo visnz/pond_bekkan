@@ -1,6 +1,6 @@
 # 灯光台：自建标签组管灯，solo 单灯/整组，发光材质面片自动归「发光面片」组
 # solo 用隐藏实现（Eevee/Cycles 通吃），开 solo 前拍快照，退出原样恢复
-# （合并自 Pond/lightdesk.py：逻辑层；面板在 ui/pond/panels/lightdesk.py）
+# （合并自 Pond/lightdesk.py：逻辑层；面板在 ui/bekkan/lightdesk_panel.py）
 import json
 import bpy
 

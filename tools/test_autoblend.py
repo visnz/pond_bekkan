@@ -193,12 +193,11 @@ if hasattr(scene, "compositor_effects"):
     assert adjust.inputs["Image"].links[0].from_node == node
     assert output.inputs["Image"].links[0].from_node == adjust
 
-# UI 切换顺序、禁用及热重载：新面板只属于别馆。
-ui.apply_mode("BEKKAN")
+# 启用即注册，单独注销界面后可重新挂接。
 assert hasattr(bpy.types, "BEKKAN_PT_autoblend")
-ui.apply_mode("POND")
+ui.unregister()
 assert not hasattr(bpy.types, "BEKKAN_PT_autoblend")
-ui.apply_mode("BEKKAN")
+ui.register()
 assert hasattr(bpy.types, "BEKKAN_PT_autoblend")
 icons = bpy.types.UILayout.bl_rna.functions["prop"].parameters["icon"].enum_items.keys()
 assert all(i in icons for i in ("TOOL_SETTINGS", "FILE_REFRESH", "ERROR", "ADD", "REMOVE"))

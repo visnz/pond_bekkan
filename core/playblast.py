@@ -502,7 +502,7 @@ class RENDER_OT_playblast_version_visn(_View3DOperator, bpy.types.Operator):
 
 
 def legacy_preferences(context):
-    # 第三方旧插件标识，不是当前包名；当前包可为 pond_bekkan/Pond/bekkan_visn。
+    # 查找第三方旧插件，以便导入设置并避免重复注册其快捷键。
     entry = context.preferences.addons.get('playblast')
     return entry.preferences if entry and hasattr(entry.preferences, 'pb_format') else None
 

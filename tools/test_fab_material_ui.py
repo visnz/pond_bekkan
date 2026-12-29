@@ -12,10 +12,8 @@ import bpy
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
-ui = importlib.import_module(ROOT.name + '.ui')
 panels = importlib.import_module(ROOT.name + '.ui.bekkan.shader_panel')
 tools = importlib.import_module(ROOT.name + '.core.shader_tools')
-ui.apply_mode('BEKKAN')
 panels.unregister()
 state = {'step': 0, 'draws': 0, 'draw_error': None}
 draw_original = panels.BEKKAN_PT_shader_scripts.draw

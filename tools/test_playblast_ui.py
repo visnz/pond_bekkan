@@ -14,13 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 addon = importlib.import_module(ROOT.name)
 pb = importlib.import_module(ROOT.name + '.core.playblast')
-panel = importlib.import_module(ROOT.name + '.ui.bekkan.playblast_panel')
 OUT = ROOT / 'temp' / ('playblast-ui-' + str(bpy.app.version[1]))
 OUT.mkdir(parents=True, exist_ok=True)
 state = {'step': 0}
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
-bpy.context.preferences.addons[ROOT.name].preferences.mode = 'BEKKAN'
-addon.ui.apply_mode('BEKKAN')
 assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_playblast')
 state['integration_checked'] = True
 bpy.context.preferences.view.show_splash = False
@@ -69,7 +66,7 @@ def finish(ok, error=None):
         'ok': ok, 'error': error, 'step': state['step'], 'blender': bpy.app.version_string,
         'video': state.get('video'), 'output': state.get('output'),
         'integration_checked': state.get('integration_checked', False),
-        'mode_switch_checked': state.get('mode_switch_checked', False),
+        'ui_restart_checked': state.get('ui_restart_checked', False),
     }, ensure_ascii=False), encoding='utf-8')
     sys.stdout.flush()
     sys.stderr.flush()
@@ -92,15 +89,17 @@ def advance():
                 assert (state['video']['width'], state['video']['height'], state['video']['frames']) == (64,64,2)
             elif state['step'] == 2:
                 value = settings.pb_resize_percentage
-                addon.ui.apply_mode('POND')
+                addon.ui.unregister()
                 assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_playblast') is None
                 assert bpy.ops.render.playblast_visn.get_rna_type()
                 assert scene.playblast_visn.pb_resize_percentage == value
-                addon.ui.apply_mode('BEKKAN')
+                addon.ui.register()
                 assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_playblast')
                 assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_playblast_popover')
-                assert len(panel._keymaps) == 2
-                state['mode_switch_checked'] = True
+                screen = bpy.context.window_manager.keyconfigs.addon.keymaps['Screen']
+                for op in ('render.playblast_visn', 'render.replay_playblast_visn'):
+                    assert sum(k.idname == op for k in screen.keymap_items) == 1
+                state['ui_restart_checked'] = True
                 assert 'CANCELLED' not in bpy.ops.wm.call_panel(
                     name='BEKKAN_PT_playblast_popover', keep_open=True)
             else:

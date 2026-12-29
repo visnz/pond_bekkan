@@ -247,11 +247,10 @@ with bpy.context.temp_override(area=area, region=next(r for r in area.regions if
                           'wm.sky_angles_to_sun_coords_visn', 'wm.sun_coords_to_sky_angles_visn']
     space.shader_type = 'OBJECT'
 
-ui.apply_mode('BEKKAN')
 assert hasattr(bpy.types, 'BEKKAN_PT_shader_scripts') and not hasattr(bpy.types, 'BEKKAN_PT_fab_material')
 icons = bpy.types.UILayout.bl_rna.functions['prop'].parameters['icon'].enum_items.keys()
 assert 'IMPORT' in icons and 'NODE_MATERIAL' in icons
-ui.apply_mode('POND')
+ui.unregister()
 assert not hasattr(bpy.types, 'BEKKAN_PT_shader_scripts')
 addon_utils.disable(ROOT.name, default_set=True)
 assert addon_utils.enable(ROOT.name, default_set=True) is not None

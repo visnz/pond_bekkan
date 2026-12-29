@@ -14,8 +14,6 @@ sys.path.insert(0, str(ROOT.parent))
 OUT = ROOT / 'temp' / ('detail-constant-ui-' + str(bpy.app.version[1]))
 OUT.mkdir(parents=True, exist_ok=True)
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
-addon = importlib.import_module(ROOT.name)
-addon.ui.apply_mode('BEKKAN')
 md = importlib.import_module(ROOT.name + '.core.material_detail')
 scene = bpy.context.scene
 obj = bpy.context.active_object

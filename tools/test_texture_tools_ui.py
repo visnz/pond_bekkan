@@ -12,9 +12,6 @@ import bpy
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT.parent))
 assert addon_utils.enable(ROOT.name,default_set=True)
-addon = importlib.import_module(ROOT.name)
-bpy.context.preferences.addons[ROOT.name].preferences.mode = 'BEKKAN'
-addon.ui.apply_mode('BEKKAN')
 bpy.context.preferences.view.show_splash = False
 core = importlib.import_module(ROOT.name+'.core.texture_resolution')
 down = importlib.import_module(ROOT.name+'.core.image_downscale')

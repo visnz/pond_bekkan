@@ -27,7 +27,6 @@ report_class.invoke = capture_popup
 addon.register()
 entry = bpy.context.preferences.addons.new()
 entry.module = addon.__name__
-addon.ui.apply_mode('BEKKAN')
 if hasattr(bpy.context.preferences.view, 'show_splash'):
     bpy.context.preferences.view.show_splash = False
 window = bpy.context.window

@@ -34,7 +34,6 @@ try:
     assert all(datablock.as_pointer() in after for datablock in ids), "操作不应立即删除数据块"
     assert bpy.ops.object.clear_all_fake_users_visn() == {"FINISHED"}, "重复执行应安全"
 
-    pond_bekkan.ui.apply_mode("BEKKAN")
     assert bpy.types.Panel.bl_rna_get_subclass_py("VIEW3D_PT_stage_visn") is not None
     print(f"PASS: cleared {len(ids)} datablock types; no immediate deletion; Bekkan panel registered")
 finally:

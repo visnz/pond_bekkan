@@ -17,8 +17,6 @@ OUT = ROOT / 'temp' / ('material-detail-ui-' + str(bpy.app.version[1]))
 ASSETS = OUT / 'assets'
 ASSETS.mkdir(parents=True, exist_ok=True)
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
-bpy.context.preferences.addons[ROOT.name].preferences.mode = 'BEKKAN'
-addon.ui.apply_mode('BEKKAN')
 md = importlib.import_module(ROOT.name + '.core.material_detail')
 bpy.context.preferences.view.show_splash = False
 obj = bpy.context.scene.objects['Cube']
@@ -218,12 +216,12 @@ def advance():
                 assert bpy.ops.node.tree_path_parent() == {'FINISHED'}
                 assert md.root_material(bpy.context) == mat
                 state['material'] = mat.name = 'Renamed pinned material'
-                addon.ui.apply_mode('POND')
+                addon.ui.unregister()
                 assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_material_detail') is None
                 gallery = importlib.import_module(ROOT.name + '.ui.bekkan.material_detail_gallery')
                 assert gallery._state['previews'] is None
                 assert bpy.ops.material.detail_visn.get_rna_type()
-                addon.ui.apply_mode('BEKKAN')
+                addon.ui.register()
                 assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_material_detail')
                 importlib.import_module(ROOT.name + '.core.debug')._reload_addon_from_disk()
                 md = importlib.import_module(ROOT.name + '.core.material_detail')

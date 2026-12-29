@@ -1,4 +1,4 @@
-# 别馆模式 · 工程分析面板 + 内置表格（迁移自 Bekkan/STOOL_part/Analyzer/ui.py）
+# 别馆 · 工程分析面板 + 内置表格（迁移自 Bekkan/STOOL_part/Analyzer/ui.py）
 # 属性组与操作符在 core/analyzer/。
 import bpy
 

@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT.parent))
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
 audit = importlib.import_module(ROOT.name + '.core.file_size_audit')
 ui = importlib.import_module(ROOT.name + '.ui')
-ui.apply_mode('POND')
+ui.unregister()
 assert bpy.ops.wm.audit_file_size_visn() == {'CANCELLED'}
 directory = ROOT / 'temp' / f'file-size{bpy.app.version[0]}{bpy.app.version[1]}'
 directory.mkdir(parents=True, exist_ok=True)
@@ -119,9 +119,9 @@ except Exception:
 else:
     raise AssertionError('Truncated file accepted')
 
-ui.apply_mode('BEKKAN')
+ui.register()
 assert bpy.types.Operator.bl_rna_get_subclass_py('WM_OT_file_size_report_visn') is not None
-ui.apply_mode('POND')
+ui.unregister()
 assert bpy.types.Operator.bl_rna_get_subclass_py('WM_OT_file_size_report_visn') is None
 addon_utils.disable(ROOT.name, default_set=True)
 assert addon_utils.enable(ROOT.name, default_set=True) is not None

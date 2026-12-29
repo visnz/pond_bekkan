@@ -202,10 +202,12 @@ assert audit.exclusion_keywords(' aa, AA，bb,, ') == ('aa', 'bb')
 
 icons = bpy.types.UILayout.bl_rna.functions['prop'].parameters['icon'].enum_items.keys()
 assert all(icon in icons for icon in ('VIEWZOOM', 'HIDE_ON', 'HIDE_OFF', 'RESTRICT_RENDER_ON', 'RESTRICT_RENDER_OFF'))
-ui.apply_mode('BEKKAN')
 assert hasattr(bpy.types, 'BEKKAN_UL_visibility_audit')
-ui.apply_mode('POND')
+ui.unregister()
 assert not hasattr(bpy.types, 'BEKKAN_UL_visibility_audit')
+assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_motionstyle') is None
+assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_motionstyle_timeline') is None
+assert bpy.types.UIList.bl_rna_get_subclass_py('BEKKAN_UL_motionstyle_tracked') is None
 addon_utils.disable(ROOT.name, default_set=True)
 assert not hasattr(bpy.types.Scene, 'visibility_audit')
 assert addon_utils.enable(ROOT.name, default_set=True) is not None

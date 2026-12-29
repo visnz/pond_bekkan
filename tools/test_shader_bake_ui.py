@@ -18,7 +18,6 @@ state = {'step': 0}
 addon.register()
 entry = bpy.context.preferences.addons.new()
 entry.module = addon.__name__
-addon.ui.apply_mode('BEKKAN')
 bpy.context.preferences.view.show_splash = False
 mat, mix, shader, sources, obj = fixture()
 for factor in (.21, .43):

@@ -134,7 +134,9 @@ class ADDONMANAGER_OT_refresh_categories(Operator):
         scene.addon_manager_category_index = -1
         currently_managed.clear()
 
-        bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
+        # 后台启用或尚无窗口时也要完成类别扫描。
+        if bpy.ops.wm.redraw_timer.poll():
+            bpy.ops.wm.redraw_timer(type='DRAW_WIN_SWAP', iterations=1)
         return {'FINISHED'}
 
 

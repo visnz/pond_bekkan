@@ -259,10 +259,13 @@ try:
 
     icons = bpy.types.UILayout.bl_rna.functions['operator'].parameters['icon'].enum_items
     assert 'NODETREE' in icons and 'IMAGE_DATA' in icons
-    for mode in ('BEKKAN', 'POND', 'BEKKAN'):
-        addon.ui.apply_mode(mode)
+    for show_ui in (True, False, True):
+        if show_ui:
+            addon.ui.register()
+        else:
+            addon.ui.unregister()
         panel = bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_shader_scripts')
-        assert (panel is not None) == (mode == 'BEKKAN')
+        assert (panel is not None) == show_ui
         if panel:
             assert panel.bl_space_type == 'NODE_EDITOR'
     print('PASS_SHADER_TOOLS', bpy.app.version_string,

@@ -1,4 +1,4 @@
-"""隔离 GUI：两套节点面板、每种一次撤销重做、模式切换和实际插件重载。
+"""隔离 GUI：两套节点面板、每种一次撤销重做、界面重新注册和实际插件重载。
 
 Git 命令在 test_debug_git_update.py 的本地 bare 仓库测；本测试替换网络工作线程，
 只向 UI 投递完成结果，避免拉取正在开发的源码仓库。重载调用保留真实实现。
@@ -21,8 +21,6 @@ OUT.mkdir(parents=True, exist_ok=True)
 state = {'step': 0, 'waits': 0}
 assert addon_utils.enable(ROOT.name, default_set=True) is not None
 entry = bpy.context.preferences.addons[ROOT.name]
-entry.preferences.mode = 'BEKKAN'
-addon.ui.apply_mode('BEKKAN')
 bpy.context.preferences.view.show_splash = False
 material = bpy.data.materials.new('UI Labels material')
 cube = bpy.context.scene.objects['Cube']
@@ -133,10 +131,10 @@ def advance():
                 bpy.ops.ed.redo()
             elif step == 8:
                 assert snapshot('UI Labels geometry', True) == state['geometry_after']
-                addon.ui.apply_mode('POND')
+                addon.ui.unregister()
                 assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_geometry_scripts') is None
                 assert bpy.ops.node.labels_to_names_visn.get_rna_type()
-                addon.ui.apply_mode('BEKKAN')
+                addon.ui.register()
                 for panel in ('BEKKAN_PT_geometry_scripts', 'BEKKAN_PT_shader_scripts',
                               'BEKKAN_PT_plugin_debug', 'BEKKAN_PT_motionstyle', 'BEKKAN_PT_3d_print'):
                     assert bpy.types.Panel.bl_rna_get_subclass_py(panel), panel
