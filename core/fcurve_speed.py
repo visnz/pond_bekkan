@@ -14,7 +14,7 @@
 #
 # 加速度（2026-11-29 加入）：不是「对采样出来的速度再差一次」，那样等于在采样网格上
 #   差分，粗步长下会把冲击抹成一团。这里直接用二阶中心差分对 F-Curve 求值：
-#     a = (v(x+h) - 2v(x) + v(x-h)) / h²      h = DELTA（0.02 帧）
+#     a = (f(x+h) - 2f(x) + f(x-h)) / h²      h = ACCEL_DELTA（0.25 帧）
 #   代价是每点多一次 evaluate（2 → 3 次），所以只有面板开了加速度才走这条路。
 import zlib
 
@@ -141,13 +141,26 @@ def sample_motion(fcurve, start_frame, end_frame, step, delta=DELTA,
         # 而加速度窗口有 0.25 帧，直接在尖峰点上求值等于「拿窗口去跨拐点」，
         # 会在每个关键帧上炸出一堆假尖刺把正常幅度压平（实测 30 倍）。
         h = max(float(delta), ACCEL_DELTA)
+        acc_frames = t_grid
+        bounds = None
+        keys = fcurve.keyframe_points
+        if len(keys) >= 2 and not fcurve.modifiers:
+            first, last = keys[0].co[0], keys[-1].co[0]
+            if first < last:
+                bounds = first, last
+                h = min(h, (last - first) * 0.5)
+                # 在首尾改用区间内的差分窗口，避免将外推速度的跳变算入轨迹。
+                acc_frames = np.clip(t_grid, first + h, last - h)
         gs = t_grid.size
-        a_plus = np.fromiter((ev(x) for x in (t_grid + h)), np.float64, gs)
-        a_minus = np.fromiter((ev(x) for x in (t_grid - h)), np.float64, gs)
-        a_zero = np.fromiter((ev(x) for x in t_grid), np.float64, gs)
+        a_plus = np.fromiter((ev(x) for x in (acc_frames + h)), np.float64, gs)
+        a_minus = np.fromiter((ev(x) for x in (acc_frames - h)), np.float64, gs)
+        a_zero = np.fromiter((ev(x) for x in acc_frames), np.float64, gs)
         a_grid = (a_plus - 2.0 * a_zero + a_minus) / (h * h)
         accel = (a_grid if size == gs
                  else np.interp(t, t_grid, a_grid))
+        if bounds is not None:
+            first, last = bounds
+            accel[(t < first) | (t > last)] = 0.0
 
     for _ in range(max(0, int(iterations))):
         if n <= 2:
