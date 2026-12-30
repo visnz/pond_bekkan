@@ -56,7 +56,7 @@ def enable():
     assert mod.core._MODULES.count(mod.core.curve_sync) == 1
     assert hasattr(bpy.types.Scene, 'curve_sync_visn')
     assert bpy.ops.anim.curve_sync_visn.get_rna_type()
-    assert bpy.types.UIList.bl_rna_get_subclass_py('BEKKAN_UL_curve_sync_groups')
+    assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_keyframe_audit_graph')
     return mod
 
 
@@ -64,7 +64,7 @@ def disable():
     addon_utils.disable(ROOT.name, default_set=False, refresh_handled=True, handle_error=errors.append)
     assert not errors, errors
     assert not hasattr(bpy.types.Scene, 'curve_sync_visn')
-    assert bpy.types.UIList.bl_rna_get_subclass_py('BEKKAN_UL_curve_sync_groups') is None
+    assert bpy.types.Panel.bl_rna_get_subclass_py('BEKKAN_PT_keyframe_audit_graph') is None
 
 
 addon = enable()

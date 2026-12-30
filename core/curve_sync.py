@@ -28,10 +28,8 @@ _KEY_SETTINGS = ('type', 'interpolation', 'easing', 'back', 'amplitude', 'period
                  'select_control_point', 'select_left_handle', 'select_right_handle')
 _FLOAT = struct.Struct('=f')
 _OPERATIONS = (
-    ('MOTHER', '设为母线', '使用选中的一条通道，建立或切换到它的同步组'),
-    ('RECORD', '记录子线', '用当前选中的通道替换本组子线'),
-    ('SYNC', '同步子线', '将选中的通道追加为子线，再用当前母线同步本组全部子线'),
-    ('REMOVE', '移除同步组', '移除当前母线和子线的记录'),
+    ('MOTHER', '设为母线', '记住当前选中的一条曲线作为母线'),
+    ('SYNC', '同步子线', '用母线的当前形状同步所选曲线'),
 )
 
 
@@ -174,7 +172,7 @@ def _plan_sync(mother, children):
     if errors:
         raise ValueError('\n'.join(errors))
     if not edits:
-        raise ValueError('请选择或记录至少一条子线')
+        raise ValueError('请选择至少一条子线')
     return source_curve, source, edits
 
 
@@ -213,9 +211,15 @@ def _saved_refs():
     for scene in bpy.data.scenes:
         state = getattr(scene, 'curve_sync_visn', None)
         if state is not None:
-            for group in state.groups:
-                yield group.mother
-                yield from group.children
+            mother = state.get('mother')
+            if mother is not None:
+                yield mother
+            # 旧工程尚未转换的记录仍占用 Action 引用计数。
+            for group in state.get('groups', ()):
+                mother = group.get('mother')
+                if mother is not None:
+                    yield mother
+                yield from group.get('children', ())
 
 
 def synchronize_curves(mother, children):
@@ -227,7 +231,7 @@ def synchronize_curves(mother, children):
     samples = [(frame, (source_curve.evaluate(frame) - start) / (end - start)) for frame in frames]
     refs = list(_saved_refs())
     # 工具自己的持久引用也计入 ID.users，但不会求值或共享动画。
-    saved_users = Counter(item.action for item in refs if item.action is not None)
+    saved_users = Counter(action for item in refs if (action := item.get('action')) is not None)
     copies, rebound, changed, updated_refs = {}, [], [], []
     label = _label(mother)
     try:
@@ -261,13 +265,14 @@ def synchronize_curves(mother, children):
                 raise ValueError(f'{owner.name} 无法绑定隔离后的 Action Slot')
 
         for item in refs:
-            new_action = copies.get((item.owner, item.action))
+            old_action = item.get('action')
+            new_action = copies.get((item.get('owner'), old_action))
             if new_action is not None:
-                updated_refs.append((item, item.action))
-                item.action = new_action
+                updated_refs.append((item, old_action))
+                item['action'] = new_action
     except Exception as error:
         for item, action in reversed(updated_refs):
-            item.action = action
+            item['action'] = action
         for ad, action, slot in reversed(rebound):
             ad.action, ad.action_slot = action, slot
         for curve, before, action in reversed(changed):
@@ -279,14 +284,14 @@ def synchronize_curves(mother, children):
     return len(edits)
 
 
-def _selected_refs(context, *, mother=False, allow_empty=False):
+def _selected_refs(context, *, mother=False):
     area = context.area
     region = next((r for r in area.regions if r.type == 'WINDOW'), None)
     if region is None:
         raise ValueError('请在曲线编辑器中选择通道')
     with context.temp_override(region=region):
         curves = tuple(dict.fromkeys(context.selected_visible_fcurves or ()))
-    if (mother and len(curves) != 1) or (not curves and not allow_empty):
+    if not curves or (mother and len(curves) != 1):
         raise ValueError('请选择一条母线' if mother else '请选择要同步的子线')
 
     view_layer = context.view_layer
@@ -327,12 +332,6 @@ def _selected_refs(context, *, mother=False, allow_empty=False):
     return refs
 
 
-def _current_binding(ref):
-    ad = ref.owner.animation_data
-    return CurveRef(ref.owner, ad.action, ad.action_slot_handle,
-                    ref.layer, ref.strip, ref.path, ref.index)
-
-
 class CurveSyncRef(bpy.types.PropertyGroup):
     owner: bpy.props.PointerProperty(type=bpy.types.Object)
     action: bpy.props.PointerProperty(type=bpy.types.Action)
@@ -342,26 +341,31 @@ class CurveSyncRef(bpy.types.PropertyGroup):
     path: bpy.props.StringProperty()
     index: bpy.props.IntProperty()
 
-    def read(self):
-        return CurveRef(*(getattr(self, field) for field in _REF_FIELDS))
-
     def write(self, ref):
         for field in _REF_FIELDS:
             setattr(self, field, getattr(ref, field))
 
 
-class CurveSyncGroup(bpy.types.PropertyGroup):
-    mother: bpy.props.PointerProperty(type=CurveSyncRef)
-    children: bpy.props.CollectionProperty(type=CurveSyncRef)
-
-
 class CurveSyncState(bpy.types.PropertyGroup):
-    groups: bpy.props.CollectionProperty(type=CurveSyncGroup)
-    index: bpy.props.IntProperty(default=0)
+    mother: bpy.props.PointerProperty(type=CurveSyncRef)
 
     @property
-    def current(self):
-        return self.groups[self.index] if 0 <= self.index < len(self.groups) else None
+    def active_mother(self):
+        record = self.get('mother')
+        if record is None or not record.get('path'):
+            groups = self.get('groups', ())
+            index = self.get('index', 0)
+            if 0 <= index < len(groups):
+                record = groups[index].get('mother')
+        if record is not None and record.get('path'):
+            return CurveRef(*(record.get(field) for field in _REF_FIELDS))
+        return None
+
+    def store_mother(self, ref):
+        self.mother.write(ref)
+        for key in ('groups', 'index'):
+            if key in self.keys():
+                del self[key]
 
 
 class ANIM_OT_curve_sync_visn(bpy.types.Operator):
@@ -384,74 +388,43 @@ class ANIM_OT_curve_sync_visn(bpy.types.Operator):
         state = context.scene.curve_sync_visn
         try:
             if self.operation == 'MOTHER':
-                self._set_mother(context, state)
+                ref, = _selected_refs(context, mother=True)
+                _validated_keys(ref, writing=False)
+                state.store_mother(ref)
             else:
-                self._operate_group(context, state)
+                self._sync_selection(context, state)
         except (ValueError, RuntimeError) as error:
             self.report({'WARNING'}, str(error))
             return {'CANCELLED'}
         context.area.tag_redraw()
         return {'FINISHED'}
 
-    def _set_mother(self, context, state):
-        ref, = _selected_refs(context, mother=True)
-        _validated_keys(ref, writing=False)
-        for index, group in enumerate(state.groups):
-            existing = group.mother.read()
-            if existing == ref:
-                state.index = index
-                return
-            if (existing.owner, existing.path, existing.index) == (ref.owner, ref.path, ref.index):
-                ad = existing.owner.animation_data
-                if existing.action != ad.action or existing.slot != ad.action_slot_handle:
-                    group.mother.write(ref)
-                    state.index = index
-                    return
-        group = state.groups.add()
-        group.mother.write(ref)
-        state.index = len(state.groups) - 1
-
-    def _operate_group(self, context, state):
-        group = state.current
-        if group is None:
+    def _sync_selection(self, context, state):
+        mother = state.active_mother
+        if mother is None:
             raise ValueError('请先设为母线')
-        if self.operation == 'REMOVE':
-            state.groups.remove(state.index)
-            state.index = max(0, min(state.index, len(state.groups) - 1))
-            return
-        mother = group.mother.read()
-        replace = self.operation == 'RECORD'
-        saved = {} if replace else dict.fromkeys(item.read() for item in group.children)
-        selected = _selected_refs(context, allow_empty=not replace)
-        children = [ref for ref in dict.fromkeys([*saved, *selected]) if ref != mother]
-        detached = [ref for ref in [mother, *children] if ref.owner is None
+        selected = _selected_refs(context)
+        detached = [ref for ref in [mother, *selected] if ref.owner is None
                     or context.scene.objects.get(ref.owner.name) != ref.owner]
         if detached:
             raise ValueError('\n'.join(f'{_label(ref)}：对象已离开当前场景' for ref in detached))
-        if self.operation == 'SYNC':
-            count = synchronize_curves(mother, children)
-            moved_selection, kept_selection = set(), set()
-            for ref in selected:
-                curve = _bound_curve(ref.action, ref)
-                if ref.owner.animation_data.action != ref.action:
-                    moved_selection.add(curve)
-                else:
-                    kept_selection.add(curve)
-            # Action 副本继承了选择。清除旧通道的残留选择，避免下次追加未选使用者。
-            for curve in moved_selection - kept_selection:
-                curve.select = False
-            self.report({'INFO'}, f'已同步 {count} 条子线')
-        else:
-            _plan_sync(mother, children)
-        if replace:
-            group.children.clear()
-        for ref in children:
-            if ref not in saved:
-                # 同步可能为新子线建立独立 Action，记录对应的新绑定。
-                group.children.add().write(_current_binding(ref))
+        count = synchronize_curves(mother, selected)
+        moved_selection, kept_selection = set(), set()
+        for ref in selected:
+            curve = _bound_curve(ref.action, ref)
+            if ref.owner.animation_data.action != ref.action:
+                moved_selection.add(curve)
+            else:
+                kept_selection.add(curve)
+        # Action 副本继承了选择。清除旧通道的残留选择，避免下次同步未选使用者。
+        for curve in moved_selection - kept_selection:
+            curve.select = False
+        if 'groups' in state.keys():
+            state.store_mother(state.active_mother)
+        self.report({'INFO'}, f'已同步 {count} 条子线')
 
 
-_classes = (CurveSyncRef, CurveSyncGroup, CurveSyncState, ANIM_OT_curve_sync_visn)
+_classes = (CurveSyncRef, CurveSyncState, ANIM_OT_curve_sync_visn)
 
 
 def register():

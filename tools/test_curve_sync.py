@@ -95,16 +95,14 @@ with patch.object(sync, '_verify', side_effect=fail_pan):
     refuse([roll, pan], 'injected verification failure')
 
 state = bpy.context.scene.curve_sync_visn
-group = state.groups.add()
-group.mother.write(mother)
-group.children.add().write(pan)
-group.children.add().write(roll)
+state.store_mother(pan)
 assert sync.synchronize_curves(mother, [pan, roll]) == 2
 assert unselected.animation_data.action == pan.action and strip.action == roll.action
 assert all(sync._read_keys(fc) == keys for fc, keys in before.items())
-assert group.children[0].action == pan.owner.animation_data.action != pan.action
-assert group.children[1].action == roll.owner.animation_data.action != roll.action
+assert state.active_mother.action == pan.owner.animation_data.action != pan.action
+assert roll.owner.animation_data.action != roll.action
 assert outside.owner.animation_data.action_slot_handle == outside.slot
+state.store_mother(mother)
 
 
 def check_shape(source, target, endpoints):
@@ -144,13 +142,12 @@ for frame in (541.25, 550.5, 560.75, 567.25):
 source.keyframe_points[1].co.y += .08
 source.update()
 actions = set(bpy.data.actions)
-assert sync.synchronize_curves(group.mother.read(), [item.read() for item in group.children]) == 2
-assert set(bpy.data.actions) == actions, '同步记录应避免每次复制同一 Action'
+assert sync.synchronize_curves(state.active_mother, [
+    resolved(pan.owner, pan.path, pan.index)[0], resolved(roll.owner, roll.path, roll.index)[0],
+]) == 2
+assert set(bpy.data.actions) == actions, '重复同步独占 Action 不应生成副本'
 check_shape((mother, source), resolved(pan.owner, pan.path, pan.index), (.211, 0))
 
-second = state.groups.add()
-second.mother.write(outside)
-state.index = 1
 scratch = ROOT / 'temp'
 scratch.mkdir(exist_ok=True)
 with TemporaryDirectory(dir=scratch) as directory:
@@ -158,15 +155,10 @@ with TemporaryDirectory(dir=scratch) as directory:
     bpy.ops.wm.save_as_mainfile(filepath=str(blend))
     bpy.ops.wm.open_mainfile(filepath=str(blend))
     state = bpy.context.scene.curve_sync_visn
-    assert state.current.mother.owner.name == 'Other Slot'
-    state.index = 0
-    group = state.current
-    assert group.mother.owner.name == 'Dolly'
-    assert [item.owner.name for item in group.children] == ['Framing', 'Roll']
-    assert sync.synchronize_curves(group.mother.read(), [item.read() for item in group.children]) == 2
+    assert state.active_mother.owner.name == 'Dolly'
+    assert set(state.keys()) == {'mother'}
 
-# 先保留一条已记录的子线，再在 Graph Editor 跨对象追加两条。
-group.children.remove(1)
+# 每次只同步 Graph Editor 当下所选的多条子线。
 mother, source = resolved(bpy.data.objects['Dolly'], 'location', 2)
 pan, pan_curve = resolved(bpy.data.objects['Framing'], 'location', 1)
 roll, roll_curve = resolved(bpy.data.objects['Roll'], 'rotation_euler', 2)
@@ -186,22 +178,35 @@ with bpy.context.temp_override(window=window, area=area, region=region):
     for selected_curve in bpy.context.selected_visible_fcurves:
         selected_curve.select = False
     roll_curve.select = lift_original.select = bad_curve.select = True
+    roll_before = sync._read_keys(roll_curve)
+    pan_before = sync._read_keys(pan_curve)
     assert bpy.ops.anim.curve_sync_visn(operation='SYNC') == {'CANCELLED'}
-    assert [item.owner.name for item in group.children] == ['Framing']
+    assert sync._read_keys(roll_curve) == roll_before
     assert lift.owner.animation_data.action == lift.action and sync._read_keys(lift_original) == lift_before
     bad_curve.select = False
     assert bpy.ops.anim.curve_sync_visn(operation='SYNC') == {'FINISHED'}
-    assert {item.owner.name for item in group.children} == {'Framing', 'Roll', 'Lift'}
+    lift_ref, lift_curve = resolved(lift.owner, lift.path, lift.index)
+    check_shape((mother, source), (roll, roll_curve), (math.radians(7.5), 0))
+    check_shape((mother, source), (lift_ref, lift_curve), (-.2, 0))
     assert not lift_original.select, '隔离 Action 后，旧通道不应保留这次选中'
     assert bpy.ops.anim.curve_sync_visn(operation='SYNC') == {'FINISHED'}
-    assert len(group.children) == 3
     assert lift_other.animation_data.action == lift.action and sync._read_keys(lift_original) == lift_before
-    roll_curve.select = resolved(lift.owner, lift.path, lift.index)[1].select = False
-    assert not bpy.context.selected_visible_fcurves
+    assert sync._read_keys(pan_curve) == pan_before
+
+    synced = {fc: sync._read_keys(fc) for fc in (roll_curve, lift_curve)}
+    roll_curve.select = lift_curve.select = False
     source.keyframe_points[1].co.y -= .12
     source.update()
+    assert bpy.ops.anim.curve_sync_visn(operation='SYNC') == {'CANCELLED'}
+    source.select = True
+    assert bpy.ops.anim.curve_sync_visn(operation='SYNC') == {'CANCELLED'}
+    pan_curve.select = True
     assert bpy.ops.anim.curve_sync_visn(operation='SYNC') == {'FINISHED'}
-    for ref, endpoints in [(pan, (.211, 0)), (roll, (math.radians(7.5), 0)), (lift, (-.2, 0))]:
-        check_shape((mother, source), resolved(ref.owner, ref.path, ref.index), endpoints)
+    check_shape((mother, source), (pan, pan_curve), (.211, 0))
+    assert all(sync._read_keys(fc) == keys for fc, keys in synced.items())
 
-print('PASS_CURVE_SYNC', bpy.app.version_string, 'normalized values, derivatives, slots, isolation, rollback, save/reopen and incremental sync')
+    source.select = False
+    assert bpy.ops.anim.curve_sync_visn(operation='MOTHER') == {'FINISHED'}
+    assert state.active_mother == pan and set(state.keys()) == {'mother'}
+
+print('PASS_CURVE_SYNC', bpy.app.version_string, 'normalized values, derivatives, slots, isolation, rollback, save/reopen and selection-only sync')
